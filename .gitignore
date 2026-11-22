@@ -1,0 +1,18 @@
+# Build output
+target/
+
+# Embedded database used by the optional "demo" profile
+data/
+
+# IDE and OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs and local test artifacts
+*.log
+screenshots/
+.venv/
+__pycache__/

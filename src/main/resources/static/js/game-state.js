@@ -1,0 +1,348 @@
+// Client-side game state: matchmaking status and the current match or practice puzzle.
+// The server is the authority on every cell. The player's own entries appear immediately
+// (optimistically) and are confirmed, marked wrong, or rolled back by the server's reply.
+// Pencil notes and undo/redo history live only in the browser.
+
+import { onMessage, send } from './socket.js';
+import { emit } from './store.js';
+import { toast } from './dom.js';
+
+export const state = {
+  queue: null,     // { mode, difficulty, since, rating }
+  game: null,      // see newGame()
+  notesMode: false,
+};
+
+function newGame(message, mode) {
+  const givens = [...message.puzzle].map(Number);
+  return {
+    id: String(message.matchId ?? message.sessionId),
+    mode,
+    difficulty: message.difficulty,
+    givens,
+    board: givens.slice(),            // what the player sees
+    confirmed: givens.slice(),        // last value the server accepted
+    sent: new Array(81).fill(null),   // latest value sent and not yet answered, per cell
+    wrong: new Set(),
+    notes: new Array(81).fill(0),     // bit d set = pencil mark d
+    you: message.you,
+    opponent: message.opponent || null,
+    opponentProgress: { correct: 0, total: message.total, rows: 0, cols: 0, boxes: 0 },
+    opponentConnected: true,
+    opponentGraceUntil: null,
+    total: message.total,
+    correctCells: 0,
+    mistakes: 0,
+    status: 'countdown',              // countdown -> playing -> over
+    countdownEnds: Date.now() + (message.countdownMs || 0),
+    startedAt: null,
+    timeLimitMs: message.timeLimitMs || null,
+    result: null,
+    history: [],
+    future: [],
+  };
+}
+
+const changed = (what) => emit('game.changed', what);
+
+// ------------------------------------------------------------------ server messages
+
+onMessage('welcome', (m) => {
+  state.queue = m.queue ? { mode: m.queue.mode, difficulty: m.queue.difficulty, since: Date.now() - (m.queue.waitedMs || 0) } : null;
+  if (!m.inGame && state.game && state.game.status !== 'over') {
+    state.game = null; // the game ended while we were away
+  }
+  changed('queue');
+});
+
+onMessage('queue.joined', (m) => {
+  state.queue = { mode: m.mode, difficulty: m.difficulty, since: Date.now() - (m.waitedMs || 0), rating: m.rating };
+  changed('queue');
+});
+
+onMessage('queue.left', () => {
+  state.queue = null;
+  changed('queue');
+});
+
+onMessage('queue.error', (m) => {
+  state.queue = null;
+  toast(m.message, 'error');
+  changed('queue');
+});
+
+onMessage('match.found', (m) => {
+  state.queue = null;
+  state.notesMode = false;
+  state.game = newGame(m, m.mode);
+  changed('found');
+  emit('navigate', '#/game');
+});
+
+onMessage('match.started', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  game.status = 'playing';
+  game.startedAt = Date.now() - (m.elapsedMs || 0);
+  changed('started');
+});
+
+onMessage('practice.started', (m) => {
+  state.queue = null;
+  state.notesMode = false;
+  const game = newGame(m, 'practice');
+  game.status = 'playing';
+  game.startedAt = Date.now();
+  state.game = game;
+  changed('found');
+  emit('navigate', '#/game');
+});
+
+onMessage('match.state', (m) => {
+  // Full state after a reload or reconnect.
+  const previous = state.game && state.game.id === String(m.matchId) ? state.game : null;
+  const game = newGame(m, m.mode);
+  const board = [...m.board].map(Number);
+  game.board = board.slice();
+  game.confirmed = board.slice();
+  game.wrong = new Set(m.incorrect || []);
+  game.mistakes = m.mistakes || 0;
+  game.correctCells = m.correctCells || 0;
+  game.opponentConnected = m.opponentConnected !== false;
+  if (m.opponentProgress) game.opponentProgress = m.opponentProgress;
+  if (m.status === 'waiting') {
+    game.status = 'countdown';
+    game.countdownEnds = Date.now() + (m.countdownMs || 0);
+  } else {
+    game.status = 'playing';
+    game.startedAt = Date.now() - (m.elapsedMs || 0);
+  }
+  if (previous) {
+    game.notes = previous.notes;
+    game.history = previous.history;
+    game.future = previous.future;
+  }
+  state.game = game;
+  changed('state');
+  if (!location.hash.startsWith('#/game')) emit('navigate', '#/game');
+});
+
+onMessage('move.result', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  const index = m.row * 9 + m.col;
+  game.confirmed[index] = m.value;
+  // Apply the reply only if it answers the newest value sent for this cell; if the player has
+  // typed again since, the reply for that newer value is still on its way.
+  if (game.sent[index] === null || game.sent[index] === m.value) {
+    game.sent[index] = null;
+    game.board[index] = m.value;
+    if (m.value !== 0 && !m.correct) game.wrong.add(index); else game.wrong.delete(index);
+  }
+  game.correctCells = m.correctCells;
+  game.mistakes = m.mistakes;
+  if (m.value !== 0 && m.correct) clearPeerNotes(game, index, m.value);
+  changed({ cell: index, correct: m.correct, value: m.value });
+});
+
+onMessage('move.rejected', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  if (m.row >= 0 && m.row < 9 && m.col >= 0 && m.col < 9) {
+    const index = m.row * 9 + m.col;
+    game.board[index] = game.confirmed[index];
+    game.sent[index] = null;
+  }
+  if (game.status === 'playing') toast(m.reason, 'error');
+  changed('rejected');
+});
+
+onMessage('opponent.progress', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  game.opponentProgress = m.progress;
+  changed('opponent');
+});
+
+onMessage('opponent.status', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  game.opponentConnected = m.connected;
+  game.opponentGraceUntil = m.connected ? null : Date.now() + (m.graceMs || 0);
+  changed('opponent');
+});
+
+onMessage('match.over', (m) => finish(m));
+onMessage('practice.over', (m) => finish(m));
+
+onMessage('practice.left', () => {
+  state.game = null;
+  changed('left');
+});
+
+onMessage('no.game', () => {
+  if (state.game && state.game.status !== 'over') {
+    state.game = null;
+    changed('left');
+  }
+});
+
+onMessage('leaderboard.updated', (m) => emit('leaderboard.updated', m.difficulty));
+
+onMessage('error', (m) => {
+  toast(m.message, 'error');
+  emit('server.error', m);
+});
+
+function finish(message) {
+  const game = state.game;
+  if (!game || game.id !== String(message.matchId ?? message.sessionId)) return;
+  game.status = 'over';
+  game.result = message;
+  game.endedAt = Date.now();
+  if (message.opponentProgress) game.opponentProgress = message.opponentProgress;
+  changed('over');
+  emit('player.updated', message);
+}
+
+// ------------------------------------------------------------------ player actions
+
+export function joinQueue(mode, difficulty) {
+  if (!send({ type: 'queue.join', mode, difficulty })) {
+    toast('Not connected to the game server yet. Try again in a moment.', 'error');
+    return false;
+  }
+  return true;
+}
+
+export function leaveQueue() {
+  send({ type: 'queue.leave' });
+  state.queue = null;
+  changed('queue');
+}
+
+export function startPractice(difficulty) {
+  if (!send({ type: 'practice.start', difficulty })) {
+    toast('Not connected to the game server yet. Try again in a moment.', 'error');
+  }
+}
+
+export function forfeit() {
+  const game = state.game;
+  if (!game) return;
+  send({ type: game.mode === 'practice' ? 'practice.leave' : 'forfeit' });
+}
+
+export function dismissGame() {
+  state.game = null;
+  changed('left');
+}
+
+export function canEdit(index) {
+  const game = state.game;
+  return Boolean(game && game.status === 'playing' && game.givens[index] === 0);
+}
+
+/** Enter a digit, or toggle it as a pencil note when notes mode is on. */
+export function inputDigit(index, digit) {
+  const game = state.game;
+  if (!canEdit(index)) return;
+  if (state.notesMode) {
+    if (game.board[index] !== 0) return;
+    record(game, index, game.board[index], game.notes[index] ^ (1 << digit));
+    return;
+  }
+  if (game.board[index] === digit) return;
+  record(game, index, digit, 0);
+}
+
+export function eraseCell(index) {
+  const game = state.game;
+  if (!canEdit(index)) return;
+  if (game.board[index] === 0 && game.notes[index] === 0) return;
+  record(game, index, 0, 0);
+}
+
+export function undo() {
+  const game = state.game;
+  if (!game || game.status !== 'playing') return;
+  const step = game.history.pop();
+  if (!step) return;
+  game.future.push(step);
+  applyStep(game, step.index, step.before.value, step.before.notes);
+}
+
+export function redo() {
+  const game = state.game;
+  if (!game || game.status !== 'playing') return;
+  const step = game.future.pop();
+  if (!step) return;
+  game.history.push(step);
+  applyStep(game, step.index, step.after.value, step.after.notes);
+}
+
+export function toggleNotes() {
+  state.notesMode = !state.notesMode;
+  changed('notes');
+}
+
+function record(game, index, value, notes) {
+  const step = {
+    index,
+    before: { value: game.board[index], notes: game.notes[index] },
+    after: { value, notes },
+  };
+  game.history.push(step);
+  if (game.history.length > 300) game.history.shift();
+  game.future = [];
+  applyStep(game, index, value, notes);
+}
+
+function applyStep(game, index, value, notes) {
+  const previous = game.board[index];
+  game.notes[index] = notes;
+  if (value !== previous) {
+    game.board[index] = value;
+    game.wrong.delete(index);
+    game.sent[index] = value;
+    const row = Math.floor(index / 9);
+    const col = index % 9;
+    const ok = value === 0 ? send({ type: 'erase', row, col }) : send({ type: 'move', row, col, value });
+    if (!ok) {
+      game.board[index] = previous;
+      game.sent[index] = null;
+      toast('Connection lost. Your move was not sent.', 'error');
+    }
+  }
+  changed({ cell: index });
+}
+
+function clearPeerNotes(game, index, digit) {
+  const row = Math.floor(index / 9);
+  const col = index % 9;
+  const bit = 1 << digit;
+  for (const peer of peersOf(row, col)) game.notes[peer] &= ~bit;
+}
+
+export function peersOf(row, col) {
+  const peers = new Set();
+  for (let i = 0; i < 9; i++) {
+    peers.add(row * 9 + i);
+    peers.add(i * 9 + col);
+  }
+  const boxRow = row - (row % 3);
+  const boxCol = col - (col % 3);
+  for (let r = boxRow; r < boxRow + 3; r++) for (let c = boxCol; c < boxCol + 3; c++) peers.add(r * 9 + c);
+  peers.delete(row * 9 + col);
+  return peers;
+}
+
+/** How many times each digit is correctly placed (to dim finished numbers on the pad). */
+export function digitCounts(game) {
+  const counts = new Array(10).fill(0);
+  for (let i = 0; i < 81; i++) {
+    const value = game.board[i];
+    if (value && !game.wrong.has(i)) counts[value]++;
+  }
+  return counts;
+}

@@ -1,0 +1,21 @@
+# Browser end-to-end tests (optional)
+
+These scripts drive real Chrome windows through the game as players would. They automate the browser checklist in [TESTING.md](../TESTING.md). They are optional: the required tests are the JUnit suite (`mvnw test`).
+
+| Script | What it does |
+|---|---|
+| `e2e_match.py` | Two players register, queue for ranked easy, get the same puzzle, and one solves it (with a deliberate mistake, a pencil note and an undo). Checks the win/loss dialogs (+16 / −16), the live leaderboard, history, achievements and settings pages, and saves screenshots. |
+| `e2e_flows.py` | Guest practice, then guest → account conversion (XP and history kept); a casual match with reload-and-resume and a forfeit; rebinding erase to Delete; forgot/reset password using the link printed in the server log; logout; mobile layout. |
+
+## Running them
+
+Requirements: Python 3.10+, Google Chrome, and a running Sudoku Online server on `http://localhost:8080`.
+
+```
+python -m venv .venv
+.venv\Scripts\pip install playwright          (macOS/Linux: .venv/bin/pip install playwright)
+.venv\Scripts\python e2e\e2e_match.py screenshots
+.venv\Scripts\python e2e\e2e_flows.py screenshots path\to\server-log.txt
+```
+
+`e2e_flows.py` needs the server's console output saved to a file, because the password-reset "email" is printed there. For example, start the server with `java -jar target\sudoku-online.jar > server-log.txt`. The scripts create accounts with random names, so run them against a test database, not one with real players.
