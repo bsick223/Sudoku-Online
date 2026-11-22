@@ -4,6 +4,8 @@ A browser-based competitive Sudoku game. Two players get the same puzzle and rac
 
 <p align="center"><img src="docs/screenshot.png" alt="Sudoku Online game screen" width="320"></p>
 
+<p align="center"><img src="docs/two-player-match.png" alt="Two players in a live match" width="640"></p>
+
 **Team:** Alex Luo, Alon Fauni, Brendan Sick, Elias-Michael Geller, Karl Revale, Lucas Wang, Michelle Fosu, Om Chachad
 
 | | |
