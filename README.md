@@ -2,6 +2,8 @@
 
 A browser-based competitive Sudoku game. Two players get the same puzzle and race to solve it on their own boards; the first correct board wins. Ratings go up and down like chess Elo, players level up with XP, earn achievements, and climb a leaderboard for each difficulty.
 
+<p align="center"><img src="docs/screenshot.png" alt="Sudoku Online game screen" width="320"></p>
+
 **Team:** Alex Luo, Alon Fauni, Brendan Sick, Elias-Michael Geller, Karl Revale, Lucas Wang, Michelle Fosu, Om Chachad
 
 | | |
