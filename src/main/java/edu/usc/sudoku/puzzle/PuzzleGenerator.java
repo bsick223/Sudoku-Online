@@ -13,7 +13,7 @@ import java.util.Random;
  *   <li>Visit the filled cells in random order and remove each clue only if the puzzle still has
  *       exactly one solution; otherwise restore it and never try that cell again.</li>
  *   <li>Stop when the target clue count for the difficulty is reached.</li>
- *   <li>If every cell has been tried and the clue count is still above the difficulty's range,
+ *   <li>If every cell has been tried and the clue count is still above the target,
  *       discard the grid and start over.</li>
  * </ol>
  * Instances are not thread-safe because they share a {@link Random}; each worker thread uses its own.
@@ -34,13 +34,14 @@ public class PuzzleGenerator {
         this.random = random;
     }
 
-    /** Generates a uniquely solvable puzzle whose clue count lies in the difficulty's range. */
+    /** Generates a uniquely solvable puzzle with a randomly chosen clue count in the difficulty's range. */
     public SudokuPuzzle generate(Difficulty difficulty) {
+        int targetClues = getTargetClueCount(difficulty);
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             int[][] solution = generateFullBoard();
             int[][] puzzle = copy(solution);
-            int clues = removeClues(puzzle, getTargetClueCount(difficulty));
-            if (clues >= difficulty.getMinClues() && clues <= difficulty.getMaxClues()) {
+            int clues = removeClues(puzzle, targetClues);
+            if (clues == targetClues) {
                 return new SudokuPuzzle(difficulty, SudokuPuzzle.flatten(puzzle), SudokuPuzzle.flatten(solution));
             }
         }

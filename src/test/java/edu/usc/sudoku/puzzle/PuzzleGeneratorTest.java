@@ -37,6 +37,17 @@ class PuzzleGeneratorTest {
     }
 
     @Test
+    void retriesWithTheOriginalClueTargetWhenFirstBoardStallsInRange() {
+        // This seed selects 23 clues, then stalls at 25 on the first grid.
+        PuzzleGenerator generator = new PuzzleGenerator(solver, new Random(17));
+
+        SudokuPuzzle puzzle = generator.generate(Difficulty.HARD);
+
+        assertThat(puzzle.clueCount()).isEqualTo(23);
+        assertThat(solver.countSolutions(puzzle.getInitBoard())).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("Difficulty ranges match the Detailed Design: easy 36-45, medium 27-35, hard 22-26")
     void difficultyRanges() {
         assertThat(Difficulty.EASY.getMinClues()).isEqualTo(36);
