@@ -43,7 +43,7 @@ Step-by-step instructions for running Sudoku Online on a new computer (the "host
    - Windows: `.\mvnw.cmd test`
    - macOS/Linux: `./mvnw test`
 
-   The first run downloads Maven 3.9.11 and the libraries (a few minutes). Expect `Tests run: 130, Failures: 0, Errors: 0` and `BUILD SUCCESS`.
+   The first run downloads Maven 3.9.11 and the libraries (a few minutes). Expect `Tests run: 131, Failures: 0, Errors: 0` and `BUILD SUCCESS`.
 
 ## 3. Start the server
 
