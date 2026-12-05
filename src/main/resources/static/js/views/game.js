@@ -1,5 +1,5 @@
 // The game screen: board, clock, tools, number pad, opponent preview and the result dialog.
-import { h, mount, formatClock, openModal, closeModal, isModalOpen, signed, capitalize, plural } from '../dom.js';
+import { h, mount, formatClock, openModal, closeModal, isModalOpen, signed, plural } from '../dom.js';
 import { icon, avatar } from '../icons.js';
 import { createBoard, minimap } from '../board.js';
 import { on, emit, activePrefs, isGuest } from '../store.js';
@@ -9,6 +9,7 @@ import {
   state, inputDigit, eraseCell, undo, redo, toggleNotes, forfeit, dismissGame, digitCounts,
   joinQueue, startPractice,
 } from '../game-state.js';
+import { modeLabel } from './play.js';
 
 export function gameView(root) {
   if (!state.game) {
@@ -80,8 +81,11 @@ export function gameView(root) {
     }
     const pop = change && typeof change === 'object' && change.correct ? change.cell : -1;
     board.update(game, selected, pop);
-    const pct = game.total ? Math.round((game.correctCells / game.total) * 100) : 0;
+    // On a shared board the bar shows how much of the board is claimed (by either player).
+    const done = game.shared ? game.filled : game.correctCells;
+    const pct = game.total ? Math.round((done / game.total) * 100) : 0;
     myBar.style.width = `${pct}%`;
+    myProgress.setAttribute('aria-label', game.shared ? 'Board filled' : 'Your progress');
     myProgress.setAttribute('aria-valuenow', String(pct));
     toolNotes.classList.toggle('on', state.notesMode);
     toolNotes.setAttribute('aria-pressed', String(state.notesMode));
@@ -99,11 +103,15 @@ export function gameView(root) {
   }
 
   function renderMeta() {
-    const modeLabel = game.mode === 'practice' ? 'Practice' : capitalize(game.mode);
+    const badge = h('span', null, h('span', { class: 'badge' }, `${modeLabel(game.mode)} · ${game.difficulty}`));
+    const counts = game.shared
+      ? h('span', null, h('b', null, plural(game.score.points, 'point')), ` · ${game.score.entries} claimed · `,
+        h('b', null, String(game.score.mistakes)), game.score.mistakes === 1 ? ' mistake' : ' mistakes')
+      : h('span', null, h('b', null, `${game.correctCells}/${game.total}`), ' correct · ',
+        h('b', null, String(game.mistakes)), game.mistakes === 1 ? ' mistake' : ' mistakes');
     mount(meta,
-      h('span', null, h('span', { class: 'badge' }, `${modeLabel} · ${game.difficulty}`)),
-      h('span', null, h('b', null, `${game.correctCells}/${game.total}`), ' correct · ',
-        h('b', null, String(game.mistakes)), game.mistakes === 1 ? ' mistake' : ' mistakes'),
+      badge,
+      counts,
       state.notesMode ? h('span', { class: 'badge' }, icon('pencil'), 'notes on') : null);
   }
 
@@ -118,6 +126,10 @@ export function gameView(root) {
       return;
     }
     const opponent = game.opponent || { name: 'opponent', avatar: 'guest' };
+    if (game.shared) {
+      renderScoreboard(opponent);
+      return;
+    }
     const progress = game.opponentProgress || { correct: 0, total: game.total };
     const pct = progress.total ? Math.round((progress.correct / progress.total) * 100) : 0;
     oppCard.className = `opp-card${game.opponentConnected ? '' : ' away'}`;
@@ -130,6 +142,28 @@ export function gameView(root) {
         bar,
         h('div', { class: 'sub' }, opponent.rating ? `rating ${opponent.rating} · ${pct}% solved` : `${pct}% solved`),
         game.opponentConnected ? null : h('div', { class: 'sub', style: { color: 'var(--danger)' } }, 'disconnected')));
+  }
+
+  /** Shared board: both scores side by side (score = cells claimed - mistakes). */
+  function renderScoreboard(opponent) {
+    const me = game.score;
+    const them = game.opponentScore;
+    const lead = me.points === them.points ? (me.mistakes === them.mistakes ? 0 : me.mistakes < them.mistakes ? 1 : -1)
+      : me.points > them.points ? 1 : -1;
+    const side = (who, name, s, leading) => h('div', { class: `side ${who}${leading ? ' leading' : ''}` },
+      h('div', { class: 'name' }, name),
+      h('div', { class: 'pts', 'aria-label': `${name}: ${plural(s.points, 'point')}` }, String(s.points)),
+      h('div', { class: 'detail' }, `${s.entries} claimed · ${s.mistakes} ✗`));
+    oppCard.className = `opp-card${game.opponentConnected ? '' : ' away'}`;
+    mount(oppCard,
+      h('div', { class: 'who' }, avatar(opponent.avatar, 'xs'), h('span', { class: 'uname' }, opponent.name)),
+      opponent.rating ? h('div', { class: 'sub' }, `rating ${opponent.rating}`) : null,
+      h('div', { class: 'scoreboard', role: 'group', 'aria-label': 'Scores' },
+        side('me', 'you', me, lead > 0),
+        side('them', opponent.name, them, lead < 0)),
+      h('div', { class: 'sub' }, `${game.filled} of ${game.total} cells claimed`),
+      h('div', { class: 'sub' }, 'Correct entry +1 · mistake −1'),
+      game.opponentConnected ? null : h('div', { class: 'sub', style: { color: 'var(--danger)' } }, 'disconnected'));
   }
 
   /** Clock, countdown overlay, and connection banners (runs 4x per second). */
@@ -150,7 +184,7 @@ export function gameView(root) {
       cover.replaceChildren(h('div', null,
         h('div', { class: 'count' }, left > 0 ? String(left) : 'go!'),
         game.opponent ? h('div', { class: 'vs' }, `vs ${game.opponent.name}`) : null,
-        h('div', { class: 'small' }, `${capitalize(game.mode)} · ${game.difficulty}`)));
+        h('div', { class: 'small' }, `${modeLabel(game.mode)} · ${game.difficulty}`)));
     } else {
       cover.hidden = true;
     }
@@ -209,7 +243,7 @@ export function gameView(root) {
       h('h2', null, practice ? 'leave this puzzle?' : 'forfeit the match?'),
       h('p', { class: 'reason' }, practice
         ? 'Unsolved practice puzzles are not saved.'
-        : `${state.game.opponent?.name || 'Your opponent'} will win${state.game.mode === 'ranked' ? ' and your rating will drop' : ''}.`),
+        : `${state.game.opponent?.name || 'Your opponent'} will win${state.game.mode === 'ranked' || state.game.mode === 'shared' ? ' and your rating will drop' : ''}.`),
       h('div', { class: 'actions center' }, no, yes),
     ], { label: 'Confirm' });
   }
@@ -231,9 +265,17 @@ export function gameView(root) {
     else if (r.reason === 'solved') reason = result === 'win' ? `You solved it first in ${time}.` : `${r.winner} solved it first, in ${time}.`;
     else if (r.reason === 'forfeit') reason = result === 'win' ? `${opponentName} forfeited.` : 'You forfeited the match.';
     else if (r.reason === 'abandoned') reason = result === 'win' ? `${opponentName} left the match.` : result === 'no_contest' ? 'Both players left the match.' : 'You were disconnected for too long.';
-    else if (r.reason === 'time_limit') reason = result === 'draw' ? "Time's up, with equal progress." : `Time's up. ${r.winner} had more correct cells.`;
+    else if (r.reason === 'board_full' || (current.shared && r.reason === 'time_limit')) {
+      const start = r.reason === 'board_full' ? 'The board is full.' : "Time's up.";
+      const mine = r.score || current.score;
+      const theirs = r.opponentScore || current.opponentScore;
+      const tieBreak = mine.points === theirs.points;
+      reason = result === 'draw' ? `${start} Equal scores and equal mistakes.`
+        : `${start} ${result === 'win' ? 'You' : r.winner} won ${Math.max(mine.points, theirs.points)}–${Math.min(mine.points, theirs.points)}${tieBreak ? ' on fewer mistakes' : ''}.`;
+    } else if (r.reason === 'time_limit') reason = result === 'draw' ? "Time's up, with equal progress." : `Time's up. ${r.winner} had more correct cells.`;
 
     const tiles = [tile('Time', time), tile('Mistakes', String(r.mistakes ?? current.mistakes))];
+    if (current.shared && r.score) tiles.unshift(tile('Score', `${r.score.points} – ${r.opponentScore.points}`));
     if (r.ratingChange !== null && r.ratingChange !== undefined) {
       tiles.push(tile('Rating', String(r.ratingAfter), h('span', { class: `delta ${r.ratingChange >= 0 ? 'up' : 'down'}` }, signed(r.ratingChange))));
     }

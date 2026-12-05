@@ -3,6 +3,7 @@ package edu.usc.sudoku.match;
 import java.util.LinkedHashMap;
 
 import edu.usc.sudoku.game.BoardProgress;
+import edu.usc.sudoku.game.SharedBoardGame;
 import edu.usc.sudoku.player.Player;
 
 /** A JSON message for the WebSocket protocol: {@code {"type": ..., ...fields}}. */
@@ -40,6 +41,15 @@ public final class Msg extends LinkedHashMap<String, Object> {
         view.put("rows", progress.rowsDone());
         view.put("cols", progress.colsDone());
         view.put("boxes", progress.boxesDone());
+        return view;
+    }
+
+    /** Shared-board standing: cells claimed, wrong entries, and the score (entries - mistakes). */
+    public static Msg score(SharedBoardGame.Score score) {
+        Msg view = new Msg();
+        view.put("entries", score.entries());
+        view.put("mistakes", score.mistakes());
+        view.put("points", score.points());
         return view;
     }
 }

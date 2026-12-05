@@ -16,7 +16,7 @@ A browser-based competitive Sudoku game. Two players get the same puzzle and rac
 | Build | Maven 3.9.11 through the included Maven Wrapper (`mvnw` / `mvnw.cmd`) |
 
 - **Run it:** see [DEPLOYMENT.md](DEPLOYMENT.md) (short version below).
-- **Tests:** see [TESTING.md](TESTING.md). 130 automated tests, all passing.
+- **Tests:** see [TESTING.md](TESTING.md). 151 automated tests, all passing.
 
 ---
 
@@ -49,7 +49,8 @@ No MySQL handy? `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=demo"` r
 - **Play as guest:** guests can practise, play casual matches and browse the leaderboard. Ranked play, profiles and the leaderboard listing need an account. When a guest signs up, their XP and match history move to the new account.
 
 ### Playing
-- **Modes:** *Ranked* (rated 1-on-1, accounts only), *Casual* (unrated 1-on-1, open to guests) and *Practice* (solo).
+- **Modes:** *Ranked* (rated 1-on-1, accounts only), *Casual* (unrated 1-on-1, open to guests) and *Practice* (solo). Ranked is played on **individual boards** or on a **shared board**.
+- **Shared board (ranked):** both players fill in one board and see every change the other makes: claimed cells, wrong entries and erasures. The first correct entry in a cell claims it for that player and locks it. A wrong entry stays on the board, in red, until either player types over it or the player who made it erases it. **Score = cells claimed − mistakes.** When the board is full (or at the time limit) the higher score wins, then fewer mistakes, otherwise it's a draw. Ratings change exactly as in individual-board ranked matches. Shared wins don't count toward Fast & Focused, Flawless, Daily Streak or best time, which need a puzzle solved alone.
 - **Difficulties:** easy (36–45 clues), medium (27–35) and hard (22–26). Every puzzle is generated on the server and verified to have exactly one solution. Both players in a match get the same puzzle.
 - **Matchmaking:** join or leave a queue before the match. Ranked pairs the closest rating within a window (±400, widening by 100 every 10 seconds of waiting); ties go to whoever has waited longest.
 - **The board:** starting numbers are locked. Enter, change and erase answers with the mouse, touch or keyboard. Every entry is checked against the solution on the server and wrong ones turn red. Also: pencil notes, undo/redo, highlighting of the row, column, box and matching digits, a number pad that dims finished digits, and a timer.
@@ -87,7 +88,7 @@ No MySQL handy? `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=demo"` r
 | 4 | Choose a mode; join/leave matchmaking; one-on-one matches | Done |
 | 5 | XP and levels; rating changes with results; view level, progress and rank | Done |
 | 6 | Leaderboard by rank with username, position and rank; find your own standing | Done |
-| 7 | *Optional* shared-board mode | Not implemented |
+| 7 | *Optional* shared-board mode | Done (a ranked option: one board, live entries and mistakes, score = claimed − mistakes) |
 | 8 | *Optional* board skins | Done (Classic, Paper, Midnight plus accent colors) |
 | 9 | *Optional* opponent progress preview | Done (minimap plus progress bar) |
 | 10–12 | *Optional* chat, friends, private lobbies | Not implemented |
@@ -202,5 +203,5 @@ sudoku-online/
 │  ├─ application.properties            configuration
 │  ├─ schema.sql                        database schema (idempotent)
 │  └─ static/                           front end: index.html, css/, js/, fonts/ (Figtree, OFL)
-└─ src/test/java/edu/usc/sudoku/        130 JUnit tests named after Testing Plan IDs
+└─ src/test/java/edu/usc/sudoku/        151 JUnit tests named after Testing Plan IDs
 ```

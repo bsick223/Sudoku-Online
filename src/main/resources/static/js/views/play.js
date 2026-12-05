@@ -10,13 +10,23 @@ const MODES = [
   { id: 'casual', label: 'Casual', blurb: 'Unrated 1-on-1 against anyone, guests included. Earns XP.' },
   { id: 'practice', label: 'Practice', blurb: 'A solo puzzle at your own pace. Earns a little XP.' },
 ];
+const BOARDS = [
+  { id: 'individual', label: 'Individual boards', blurb: 'Rated 1-on-1. Race to solve the same puzzle on your own board.' },
+  { id: 'shared', label: 'Shared board', blurb: 'Rated 1-on-1 on one board. Claim cells with correct entries; each mistake costs a point.' },
+];
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
+
+/** Lobby label for a queue or game mode; a shared board is a kind of ranked match. */
+export function modeLabel(mode) {
+  return mode === 'shared' ? 'Ranked · shared board' : capitalize(mode);
+}
 
 export function playView(root) {
   const guest = isGuest();
   const saved = cache.lobby();
   let mode = guest && saved.mode === 'ranked' ? 'casual' : saved.mode;
   let difficulty = DIFFICULTIES.includes(saved.difficulty) ? saved.difficulty : 'easy';
+  let boardStyle = saved.board === 'shared' ? 'shared' : 'individual';
 
   const modeButtons = MODES.map((m) => {
     const locked = guest && m.id === 'ranked';
@@ -27,6 +37,16 @@ export function playView(root) {
     button.addEventListener('click', () => { mode = m.id; persist(); render(); });
     return { mode: m.id, button };
   });
+  const boardButtons = BOARDS.map((b) => {
+    const button = h('button', { type: 'button', 'aria-pressed': 'false' }, b.label);
+    button.addEventListener('click', () => {
+      if (state.queue) return; // can't switch while searching
+      boardStyle = b.id; persist(); render();
+    });
+    return { board: b.id, button };
+  });
+  const boardSwitch = h('div', { class: 'mode-switch sub', role: 'group', 'aria-label': 'Ranked board style' },
+    boardButtons.map((b) => b.button));
   const blurb = h('p', { class: 'mode-blurb' });
 
   const cards = DIFFICULTIES.map((d) => {
@@ -46,7 +66,7 @@ export function playView(root) {
   const summary = h('div');
 
   function persist() {
-    cache.saveLobby({ mode, difficulty });
+    cache.saveLobby({ mode, difficulty, board: boardStyle });
   }
 
   function render() {
@@ -54,8 +74,15 @@ export function playView(root) {
       button.classList.toggle('on', id === mode);
       button.setAttribute('aria-pressed', String(id === mode));
     }
-    blurb.textContent = MODES.find((m) => m.id === mode).blurb;
     const searching = state.queue;
+    boardSwitch.hidden = mode !== 'ranked';
+    for (const { board: id, button } of boardButtons) {
+      const on = searching ? (searching.mode === 'shared') === (id === 'shared') : id === boardStyle;
+      button.classList.toggle('on', on);
+      button.setAttribute('aria-pressed', String(on));
+      button.disabled = Boolean(searching) && !on;
+    }
+    blurb.textContent = mode === 'ranked' ? BOARDS.find((b) => b.id === boardStyle).blurb : MODES.find((m) => m.id === mode).blurb;
     for (const { difficulty: d, button } of cards) {
       const on = searching ? searching.difficulty === d : d === difficulty;
       button.classList.toggle('on', on);
@@ -77,7 +104,7 @@ export function playView(root) {
     const searching = state.queue;
     if (searching) {
       const waited = h('span', { class: 'search-meta' }, h('span', { class: 'pulse' }),
-        `${capitalize(searching.mode)} · ${searching.difficulty} · `, h('span', { 'data-wait': 'true' }, formatClock(Date.now() - searching.since)));
+        `${modeLabel(searching.mode)} · ${searching.difficulty} · `, h('span', { 'data-wait': 'true' }, formatClock(Date.now() - searching.since)));
       const cancel = h('button', { class: 'link', type: 'button' }, 'cancel');
       cancel.addEventListener('click', () => leaveQueue());
       mount(action, h('button', { class: 'btn lav', type: 'button', disabled: true, 'aria-live': 'polite' }, 'searching…'), waited, cancel);
@@ -91,7 +118,7 @@ export function playView(root) {
         return;
       }
       if (mode === 'practice') startPractice(difficulty);
-      else joinQueue(mode, difficulty);
+      else joinQueue(mode, difficulty, mode === 'ranked' ? boardStyle : undefined);
     });
     mount(action, go);
   }
@@ -124,6 +151,7 @@ export function playView(root) {
 
   mount(root, h('div', { class: 'page center' },
     h('div', { class: 'mode-switch', role: 'group', 'aria-label': 'Game mode' }, modeButtons.map((m) => m.button)),
+    boardSwitch,
     blurb,
     h('div', { class: 'diff-cards', role: 'group', 'aria-label': 'Difficulty' }, cards.map((c) => c.button)),
     action,

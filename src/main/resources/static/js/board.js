@@ -38,8 +38,11 @@ export function createBoard(onSelect) {
       const value = game.board[i];
       const given = game.givens[i] !== 0;
       const wrong = game.wrong.has(i);
+      const owner = game.owners ? game.owners[i] : 0;
+      cell.classList.toggle('mine', owner === 1);
+      cell.classList.toggle('theirs', owner === 2 || (wrong && game.by && game.by[i] === 2));
       cell.classList.toggle('given', given);
-      cell.classList.toggle('user', !given && value !== 0);
+      cell.classList.toggle('user', !given && value !== 0 && owner !== 2);
       cell.classList.toggle('wrong', wrong);
       cell.classList.toggle('selected', i === selected);
       cell.classList.toggle('peer', i !== selected && peers.has(i));
@@ -66,7 +69,7 @@ export function createBoard(onSelect) {
       const row = Math.floor(i / 9) + 1;
       const col = (i % 9) + 1;
       let label = `Row ${row}, column ${col}: `;
-      if (value) label += `${value}${given ? ' (starting number)' : ''}${wrong ? ', incorrect' : ''}`;
+      if (value) label += `${value}${given ? ' (starting number)' : ''}${owner === 1 ? ' (claimed by you)' : ''}${owner === 2 ? ' (claimed by your opponent)' : ''}${wrong ? `, incorrect${game.by && game.by[i] === 2 ? ' (entered by your opponent)' : ''}` : ''}`;
       else label += notes ? `empty, notes ${[1, 2, 3, 4, 5, 6, 7, 8, 9].filter((d) => notes & (1 << d)).join(' ')}` : 'empty';
       cell.setAttribute('aria-label', label);
     }

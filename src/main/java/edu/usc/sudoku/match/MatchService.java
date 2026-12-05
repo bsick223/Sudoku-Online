@@ -70,7 +70,7 @@ public class MatchService implements MatchFactory, MatchRecorder {
     @Override
     public CompetitiveMatch createMatch(Player first, Player second, GameMode mode, Difficulty difficulty) {
         SudokuPuzzle puzzle = puzzles.take(difficulty); // both players get this same puzzle
-        boolean ranked = mode == GameMode.RANKED;
+        boolean ranked = mode.isRated();
         long id = matches.insertMatch(mode, difficulty, first, second, puzzle,
                 ranked ? first.getEloRating() : null, ranked ? second.getEloRating() : null,
                 LocalDateTime.now(clock));
@@ -112,7 +112,7 @@ public class MatchService implements MatchFactory, MatchRecorder {
     @Override
     public Map<String, PlayerOutcome> recordResult(CompetitiveMatch match, MatchResult result) {
         Map<String, PlayerOutcome> outcomes = transactions.execute(status -> recordInTransaction(match, result));
-        if (outcomes != null && !outcomes.isEmpty() && match.getMode() == GameMode.RANKED && !result.isNoContest()) {
+        if (outcomes != null && !outcomes.isEmpty() && match.getMode().isRated() && !result.isNoContest()) {
             // Committed: tell every connected client to refresh this leaderboard.
             notifier.broadcast(Msg.of("leaderboard.updated").with("difficulty", match.getDifficulty().id()));
         }
@@ -134,8 +134,8 @@ public class MatchService implements MatchFactory, MatchRecorder {
         int recorded = matches.complete(matchId, new MatchRepository.Completion(
                 result.getReason() == EndReason.ABANDONED ? "abandoned" : "completed",
                 winnerUserId, winnerSlot, result.getReason().id(),
-                match.getGame1().getBoardSnapshot(), match.getGame2().getBoardSnapshot(),
-                match.getGame1().getMistakes(), match.getGame2().getMistakes(),
+                match.boardSnapshotFor(1), match.boardSnapshotFor(2),
+                match.mistakesFor(1), match.mistakesFor(2),
                 xp1, xp2, result.getCompletionTime(), LocalDateTime.now(clock)));
         if (recorded == 0) {
             return Map.of(); // already recorded: a duplicate delivery changes nothing
@@ -145,7 +145,7 @@ public class MatchService implements MatchFactory, MatchRecorder {
         Integer after1 = null;
         Integer before2 = null;
         Integer after2 = null;
-        if (match.getMode() == GameMode.RANKED && !result.isNoContest()
+        if (match.getMode().isRated() && !result.isNoContest()
                 && p1 instanceof RegisteredPlayer r1 && p2 instanceof RegisteredPlayer r2) {
             Map<Long, Integer> current = users.lockRatings(difficulty, r1.getUserId(), r2.getUserId());
             before1 = current.get(r1.getUserId());

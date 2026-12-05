@@ -2,6 +2,9 @@
 // The server is the authority on every cell. The player's own entries appear immediately
 // (optimistically) and are confirmed, marked wrong, or rolled back by the server's reply.
 // Pencil notes and undo/redo history live only in the browser.
+// In a shared-board match (mode 'shared', a kind of ranked match) both players fill one board and
+// see each other's changes: a correct entry claims and locks the cell; a wrong entry stays (in red)
+// until either player types over it or its author erases it.
 
 import { onMessage, send } from './socket.js';
 import { emit } from './store.js';
@@ -33,6 +36,12 @@ function newGame(message, mode) {
     total: message.total,
     correctCells: 0,
     mistakes: 0,
+    shared: mode === 'shared',
+    owners: new Array(81).fill(0),    // shared board: 1 = claimed by you, 2 = by the opponent
+    by: new Array(81).fill(0),        // shared board: who made a cell's wrong entry (1 you, 2 opponent)
+    score: { entries: 0, mistakes: 0, points: 0 },
+    opponentScore: { entries: 0, mistakes: 0, points: 0 },
+    filled: 0,                        // shared board: claimed cells
     status: 'countdown',              // countdown -> playing -> over
     countdownEnds: Date.now() + (message.countdownMs || 0),
     startedAt: null,
@@ -110,6 +119,9 @@ onMessage('match.state', (m) => {
   game.correctCells = m.correctCells || 0;
   game.opponentConnected = m.opponentConnected !== false;
   if (m.opponentProgress) game.opponentProgress = m.opponentProgress;
+  if (m.owners) game.owners = [...m.owners].map(Number);
+  if (m.wrongBy) game.by = [...m.wrongBy].map(Number);
+  applyScores(game, m);
   if (m.status === 'waiting') {
     game.status = 'countdown';
     game.countdownEnds = Date.now() + (m.countdownMs || 0);
@@ -141,9 +153,48 @@ onMessage('move.result', (m) => {
   }
   game.correctCells = m.correctCells;
   game.mistakes = m.mistakes;
+  if (game.shared) {
+    if (m.value !== 0 && m.correct) {
+      game.owners[index] = 1;
+      game.notes[index] = 0;
+    }
+    game.by[index] = m.value !== 0 && !m.correct ? 1 : 0;
+  }
+  applyScores(game, m);
   if (m.value !== 0 && m.correct) clearPeerNotes(game, index, m.value);
   changed({ cell: index, correct: m.correct, value: m.value });
 });
+
+// Shared board: the opponent claimed a cell, made a wrong entry, or erased their wrong entry.
+onMessage('board.update', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  applyScores(game, m);
+  const index = m.row * 9 + m.col;
+  game.board[index] = m.value;
+  game.confirmed[index] = m.value;
+  game.sent[index] = null;
+  if (m.correct) {
+    game.owners[index] = 2;
+    game.by[index] = 0;
+    game.notes[index] = 0;
+    game.wrong.delete(index);
+    clearPeerNotes(game, index, m.value);
+  } else if (m.value !== 0) {
+    game.by[index] = 2;
+    game.wrong.add(index);
+  } else {
+    game.by[index] = 0;
+    game.wrong.delete(index);
+  }
+  changed({ cell: index, correct: m.correct, value: m.value, opponent: true });
+});
+
+function applyScores(game, m) {
+  if (m.score) game.score = m.score;
+  if (m.opponentScore) game.opponentScore = m.opponentScore;
+  if (m.filled !== undefined) game.filled = m.filled;
+}
 
 onMessage('move.rejected', (m) => {
   const game = state.game;
@@ -201,14 +252,20 @@ function finish(message) {
   game.result = message;
   game.endedAt = Date.now();
   if (message.opponentProgress) game.opponentProgress = message.opponentProgress;
+  applyScores(game, message);
   changed('over');
   emit('player.updated', message);
 }
 
 // ------------------------------------------------------------------ player actions
 
-export function joinQueue(mode, difficulty) {
-  if (!send({ type: 'queue.join', mode, difficulty })) {
+/** Joins matchmaking; board is 'individual' or 'shared' for ranked matches. */
+export function joinQueue(mode, difficulty, board) {
+  if (mode === 'shared') {
+    mode = 'ranked';
+    board = 'shared';
+  }
+  if (!send({ type: 'queue.join', mode, difficulty, ...(board ? { board } : {}) })) {
     toast('Not connected to the game server yet. Try again in a moment.', 'error');
     return false;
   }
@@ -240,7 +297,7 @@ export function dismissGame() {
 
 export function canEdit(index) {
   const game = state.game;
-  return Boolean(game && game.status === 'playing' && game.givens[index] === 0);
+  return Boolean(game && game.status === 'playing' && game.givens[index] === 0 && !game.owners[index]);
 }
 
 /** Enter a digit, or toggle it as a pencil note when notes mode is on. */
@@ -260,13 +317,18 @@ export function eraseCell(index) {
   const game = state.game;
   if (!canEdit(index)) return;
   if (game.board[index] === 0 && game.notes[index] === 0) return;
+  if (game.shared && game.by[index] === 2) {
+    toast("You can only erase your own entries. Type a number to replace it.", 'error');
+    return;
+  }
   record(game, index, 0, 0);
 }
 
 export function undo() {
   const game = state.game;
   if (!game || game.status !== 'playing') return;
-  const step = game.history.pop();
+  let step = game.history.pop();
+  while (step && game.owners[step.index]) step = game.history.pop(); // claimed cells can't change any more
   if (!step) return;
   game.future.push(step);
   applyStep(game, step.index, step.before.value, step.before.notes);
@@ -275,7 +337,8 @@ export function undo() {
 export function redo() {
   const game = state.game;
   if (!game || game.status !== 'playing') return;
-  const step = game.future.pop();
+  let step = game.future.pop();
+  while (step && game.owners[step.index]) step = game.future.pop();
   if (!step) return;
   game.history.push(step);
   applyStep(game, step.index, step.after.value, step.after.notes);

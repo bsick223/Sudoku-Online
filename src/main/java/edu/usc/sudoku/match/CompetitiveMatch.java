@@ -17,21 +17,26 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import edu.usc.sudoku.game.MoveResult;
+import edu.usc.sudoku.game.SharedBoardGame;
+import edu.usc.sudoku.game.SharedBoardGame.Score;
+import edu.usc.sudoku.game.SharedBoardGame.SharedMove;
+import edu.usc.sudoku.game.SharedBoardGame.Snapshot;
 import edu.usc.sudoku.game.SudokuGame;
 import edu.usc.sudoku.player.Player;
 import edu.usc.sudoku.puzzle.Difficulty;
 import edu.usc.sudoku.puzzle.SudokuPuzzle;
 
 /**
- * A one-on-one match: two players race to solve the same puzzle on their own boards.
+ * A one-on-one match: two players race to solve the same puzzle on their own boards or, in
+ * {@link GameMode#SHARED shared-board mode}, compete for the cells of a single board.
  *
  * <p><b>Threading.</b> The match runs on its own thread and starts one more thread per player
- * ({@link SudokuGame}). Everything that can decide the match (a solved board, a forfeit, a
+ * ({@link SudokuGame}), or one thread for the shared board ({@link SharedBoardGame}). Everything that can decide the match (a solved board, a forfeit, a
  * disconnect, the clock) arrives as an event on one {@link BlockingQueue} and is handled by the match
  * thread alone, so the outcome is decided exactly once, in arrival order, even when both players
  * finish at nearly the same moment. WebSocket threads only enqueue work and return immediately.
  */
-public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Listener {
+public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Listener, SharedBoardGame.Listener {
 
     /** Lifecycle of a match; {@link #dbValue()} is the value stored in {@code matches.status}. */
     public enum MatchStatus {
@@ -54,7 +59,10 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     private static final Logger log = LoggerFactory.getLogger(CompetitiveMatch.class);
     private static final long TICK_MILLIS = 200;
 
-    private sealed interface Event permits Solved, Forfeit, Disconnected, Reconnected {
+    private sealed interface Event permits Solved, BoardFull, Forfeit, Disconnected, Reconnected {
+    }
+
+    private record BoardFull() implements Event {
     }
 
     private record Solved(SudokuGame game, long at) implements Event {
@@ -74,8 +82,9 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     private final SudokuPuzzle puzzle;
     private final Player player1;
     private final Player player2;
-    private final SudokuGame game1;
-    private final SudokuGame game2;
+    private final SudokuGame game1;      // null in shared-board mode
+    private final SudokuGame game2;      // null in shared-board mode
+    private final SharedBoardGame shared; // null unless shared-board mode
     private final MatchTimings timings;
     private final PlayerNotifier notifier;
     private final MatchRecorder recorder;
@@ -103,7 +112,7 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         if (player1.equals(player2)) {
             throw new IllegalArgumentException("A player cannot be matched against themselves.");
         }
-        if (mode == GameMode.RANKED && (player1.isGuest() || player2.isGuest())) {
+        if (mode.isRated() && (player1.isGuest() || player2.isGuest())) {
             throw new IllegalArgumentException("Ranked matches need two registered players.");
         }
         this.matchID = matchID;
@@ -118,9 +127,22 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         this.clock = clock;
         this.createdAt = clock.millis();
         this.currentTime = createdAt;
-        // Both games share the same puzzle; each keeps its own board.
-        this.game1 = new SudokuGame(puzzle, player1, this);
-        this.game2 = new SudokuGame(puzzle, player2, this);
+        if (mode == GameMode.SHARED) {
+            // One board that both players fill in.
+            this.game1 = null;
+            this.game2 = null;
+            this.shared = new SharedBoardGame(puzzle, player1, player2, this);
+        } else {
+            // Both games share the same puzzle; each keeps its own board.
+            this.game1 = new SudokuGame(puzzle, player1, this);
+            this.game2 = new SudokuGame(puzzle, player2, this);
+            this.shared = null;
+        }
+    }
+
+    /** Whether both players play on one shared board. */
+    public boolean isShared() {
+        return shared != null;
     }
 
     /** Called by the registry so the match can unregister itself when it ends. */
@@ -156,8 +178,7 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
             notifier.send(player1.getPlayerID(), error);
             notifier.send(player2.getPlayerID(), error);
         } finally {
-            game1.stop();
-            game2.stop();
+            stopBoards();
             finished.countDown();
             onClose.run();
         }
@@ -168,7 +189,7 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
      * starts both players' game threads at the same moment.
      */
     public void startMatch() throws InterruptedException {
-        boolean ranked = mode == GameMode.RANKED;
+        boolean ranked = mode.isRated();
         for (Player me : List.of(player1, player2)) {
             Player them = opponentOf(me);
             notifier.send(me.getPlayerID(), Msg.of("match.found")
@@ -206,8 +227,12 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         } catch (RuntimeException e) {
             log.warn("Could not record the start of match {}", matchID, e);
         }
-        threads.execute(named(game1, "game-" + matchID + "-p1"));
-        threads.execute(named(game2, "game-" + matchID + "-p2"));
+        if (shared != null) {
+            threads.execute(named(shared, "board-" + matchID));
+        } else {
+            threads.execute(named(game1, "game-" + matchID + "-p1"));
+            threads.execute(named(game2, "game-" + matchID + "-p2"));
+        }
         Msg started = Msg.of("match.started").with("matchId", matchID).with("elapsedMs", 0)
                 .with("timeLimitMs", timings.timeLimitMillis());
         notifier.send(player1.getPlayerID(), started);
@@ -221,6 +246,11 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                     Player winner = solved.game().getPlayer();
                     outcome.compareAndSet(null, new MatchResult(winner, opponentOf(winner),
                             solved.at() - startTime, EndReason.SOLVED));
+                }
+            }
+            case BoardFull full -> {
+                if (status == MatchStatus.IN_PROGRESS) {
+                    outcome.compareAndSet(null, byScore(EndReason.BOARD_FULL));
                 }
             }
             case Forfeit forfeit -> {
@@ -273,7 +303,9 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
             Player leaver = leavers.get(0);
             outcome.compareAndSet(null, new MatchResult(opponentOf(leaver), leaver, elapsed(), EndReason.ABANDONED));
         }
-        if (status == MatchStatus.IN_PROGRESS && now - startTime >= timings.timeLimitMillis()) {
+        if (status == MatchStatus.IN_PROGRESS && now - startTime >= timings.timeLimitMillis() && shared != null) {
+            outcome.compareAndSet(null, byScore(EndReason.TIME_LIMIT));
+        } else if (status == MatchStatus.IN_PROGRESS && now - startTime >= timings.timeLimitMillis()) {
             int correct1 = game1.getProgress().correctCells();
             int correct2 = game2.getProgress().correctCells();
             MatchResult byProgress = correct1 == correct2
@@ -286,12 +318,31 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         return outcome.get() != null;
     }
 
+    /** Shared board: the higher score ({@code entries - mistakes}) wins; then fewer mistakes; else a draw. */
+    private MatchResult byScore(EndReason reason) {
+        Snapshot board = shared.getSnapshot();
+        int comparison = Score.compare(board.score1(), board.score2());
+        if (comparison == 0) {
+            return MatchResult.draw(elapsed(), reason);
+        }
+        return comparison > 0 ? new MatchResult(player1, player2, elapsed(), reason)
+                : new MatchResult(player2, player1, elapsed(), reason);
+    }
+
+    private void stopBoards() {
+        if (shared != null) {
+            shared.stop();
+        } else {
+            game1.stop();
+            game2.stop();
+        }
+    }
+
     /** Stops both games, saves the result (ratings, XP, achievements) and tells both players. */
     private void updatePlayerStats() {
         MatchResult result = outcome.get();
         status = result.getReason() == EndReason.ABANDONED ? MatchStatus.ABANDONED : MatchStatus.FINISHED;
-        game1.stop();
-        game2.stop();
+        stopBoards();
         currentTime = clock.millis();
         Map<String, PlayerOutcome> saved;
         try {
@@ -317,8 +368,15 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                 .with("reason", result.getReason().id())
                 .with("winner", result.isDraw() ? null : result.getWinner().getUsername())
                 .with("durationMs", result.getCompletionTime())
-                .with("mistakes", gameFor(me.getPlayerID()).getMistakes())
-                .with("opponentProgress", Msg.progress(otherGame(gameFor(me.getPlayerID())).getProgress()));
+                .with("mistakes", mistakesFor(slotOf(me.getPlayerID())));
+        if (shared != null) {
+            Snapshot board = shared.getSnapshot();
+            int mine = slotOf(me.getPlayerID());
+            message.with("score", Msg.score(board.scoreOf(mine)))
+                    .with("opponentScore", Msg.score(board.scoreOf(3 - mine)));
+        } else {
+            message.with("opponentProgress", Msg.progress(otherGame(gameFor(me.getPlayerID())).getProgress()));
+        }
         if (saved != null) {
             message.with("ratingBefore", saved.ratingBefore())
                     .with("ratingAfter", saved.ratingAfter())
@@ -365,6 +423,54 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         events.offer(new Solved(game, solvedAtMillis));
     }
 
+    // ---------------------------------------------------------------- SharedBoardGame.Listener (board thread)
+
+    /**
+     * The mover gets a {@code move.result} for their entry; the opponent sees the same change (a
+     * claimed cell, a wrong entry or an erase) with {@code board.update}.
+     */
+    @Override
+    public void onSharedMove(SharedBoardGame game, SharedMove move) {
+        Player mover = move.slot() == 1 ? player1 : player2;
+        Player other = opponentOf(mover);
+        Score mine = move.scoreOf(move.slot());
+        Score theirs = move.scoreOf(3 - move.slot());
+        notifier.send(mover.getPlayerID(), Msg.of("move.result")
+                .with("matchId", matchID)
+                .with("row", move.row())
+                .with("col", move.col())
+                .with("value", move.value())
+                .with("correct", move.claimed())
+                .with("conflict", false)
+                .with("correctCells", mine.entries())
+                .with("total", move.total())
+                .with("mistakes", mine.mistakes())
+                .with("solved", false)
+                .with("filled", move.filled())
+                .with("score", Msg.score(mine))
+                .with("opponentScore", Msg.score(theirs)));
+        notifier.send(other.getPlayerID(), Msg.of("board.update")
+                .with("matchId", matchID)
+                .with("row", move.row())
+                .with("col", move.col())
+                .with("value", move.value())
+                .with("correct", move.claimed())
+                .with("filled", move.filled())
+                .with("total", move.total())
+                .with("score", Msg.score(theirs))
+                .with("opponentScore", Msg.score(mine)));
+    }
+
+    @Override
+    public void onSharedMoveRejected(SharedBoardGame game, int slot, int row, int col, String reason) {
+        notifier.send((slot == 1 ? player1 : player2).getPlayerID(), rejection(row, col, reason));
+    }
+
+    @Override
+    public void onBoardFull(SharedBoardGame game) {
+        events.offer(new BoardFull());
+    }
+
     // ---------------------------------------------------------------- GameSession (WebSocket threads)
 
     @Override
@@ -378,8 +484,9 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     }
 
     private boolean submit(String playerId, int row, int col, int value, boolean erase) {
+        int slot = slotOf(playerId);
         SudokuGame game = gameFor(playerId);
-        if (game == null) {
+        if (slot == 0 || (shared == null && game == null)) {
             return false;
         }
         if (!isAcceptingMoves()) {
@@ -387,7 +494,9 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                     status == MatchStatus.WAITING ? "The match hasn't started yet." : "The match is over."));
             return false;
         }
-        boolean queued = erase ? game.submitErase(row, col) : game.submitMove(row, col, value);
+        boolean queued = shared != null
+                ? (erase ? shared.submitErase(slot, row, col) : shared.submitMove(slot, row, col, value))
+                : (erase ? game.submitErase(row, col) : game.submitMove(row, col, value));
         if (!queued) {
             notifier.send(playerId, rejection(row, col, "Too many moves at once. Slow down a little."));
             return false;
@@ -412,13 +521,16 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
 
     @Override
     public Map<String, Object> stateFor(String playerId) {
+        if (shared != null) {
+            return sharedStateFor(playerId);
+        }
         SudokuGame mine = gameFor(playerId);
         if (mine == null) {
             return Msg.of("error").with("message", "You are not in this match.");
         }
         Player me = mine.getPlayer();
         Player them = opponentOf(me);
-        boolean ranked = mode == GameMode.RANKED;
+        boolean ranked = mode.isRated();
         String board = mine.getBoardSnapshot();
         List<Integer> incorrect = new ArrayList<>();
         for (int i = 0; i < 81; i++) {
@@ -447,6 +559,53 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                 .with("countdownMs", status == MatchStatus.WAITING
                         ? Math.max(0, createdAt + timings.countdownMillis() - now) : 0)
                 .with("timeLimitMs", timings.timeLimitMillis());
+    }
+
+    /** Shared board after a reload: everything on the board, who entered it (from this player's view) and scores. */
+    private Map<String, Object> sharedStateFor(String playerId) {
+        int slot = slotOf(playerId);
+        if (slot == 0) {
+            return Msg.of("error").with("message", "You are not in this match.");
+        }
+        Player me = slot == 1 ? player1 : player2;
+        Player them = opponentOf(me);
+        Snapshot board = shared.getSnapshot();
+
+        Score mine = board.scoreOf(slot);
+        long now = clock.millis();
+        return Msg.of("match.state")
+                .with("matchId", matchID)
+                .with("mode", mode.id())
+                .with("difficulty", getDifficulty().id())
+                .with("status", status.dbValue())
+                .with("puzzle", puzzle.givensString())
+                .with("board", board.visibleBoard())
+                .with("owners", relativeTo(board.owners(), slot))
+                .with("wrongBy", relativeTo(board.wrongBy(), slot))
+                .with("incorrect", board.wrongCells())
+                .with("mistakes", mine.mistakes())
+                .with("correctCells", mine.entries())
+                .with("filled", board.filled())
+                .with("total", puzzle.cellsToFill())
+                .with("score", Msg.score(mine))
+                .with("opponentScore", Msg.score(board.scoreOf(3 - slot)))
+                .with("you", Msg.player(me, true))
+                .with("opponent", Msg.player(them, true))
+                .with("opponentConnected", notifier.isConnected(them.getPlayerID()))
+                .with("elapsedMs", status == MatchStatus.IN_PROGRESS ? now - startTime : 0)
+                .with("countdownMs", status == MatchStatus.WAITING
+                        ? Math.max(0, createdAt + timings.countdownMillis() - now) : 0)
+                .with("timeLimitMs", timings.timeLimitMillis());
+    }
+
+    /** Rewrites a per-cell slot string ('1'/'2') so that 1 means this player and 2 the opponent. */
+    private static String relativeTo(String slots, int slot) {
+        StringBuilder relative = new StringBuilder(slots.length());
+        for (int i = 0; i < slots.length(); i++) {
+            int owner = slots.charAt(i) - '0';
+            relative.append(owner == 0 ? '0' : owner == slot ? '1' : '2');
+        }
+        return relative.toString();
     }
 
     @Override
@@ -508,6 +667,35 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         return game2;
     }
 
+    /** The shared board, or {@code null} unless this is a shared-board match. */
+    public SharedBoardGame getSharedBoard() {
+        return shared;
+    }
+
+    /** Final board of player {@code slot} (1 or 2); in shared-board mode, the shared board. */
+    public String boardSnapshotFor(int slot) {
+        if (shared != null) {
+            return shared.getSnapshot().board();
+        }
+        return (slot == 1 ? game1 : game2).getBoardSnapshot();
+    }
+
+    /** Wrong answers entered by player {@code slot} (1 or 2). */
+    public int mistakesFor(int slot) {
+        if (shared != null) {
+            return shared.getSnapshot().scoreOf(slot).mistakes();
+        }
+        return (slot == 1 ? game1 : game2).getMistakes();
+    }
+
+    /** 1 or 2 for a player in this match, 0 for anyone else. */
+    public int slotOf(String playerId) {
+        if (player1.getPlayerID().equals(playerId)) {
+            return 1;
+        }
+        return player2.getPlayerID().equals(playerId) ? 2 : 0;
+    }
+
     public MatchStatus getStatus() {
         return status;
     }
@@ -524,6 +712,7 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         return recordedOutcomes;
     }
 
+    /** The player's own game, or {@code null} for anyone else (and always in shared-board mode). */
     public SudokuGame gameFor(String playerId) {
         if (player1.getPlayerID().equals(playerId)) {
             return game1;
@@ -539,8 +728,8 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     }
 
     private Player playerById(String playerId) {
-        SudokuGame game = gameFor(playerId);
-        return game == null ? null : game.getPlayer();
+        int slot = slotOf(playerId);
+        return slot == 0 ? null : slot == 1 ? player1 : player2;
     }
 
     private Player opponentOf(Player player) {

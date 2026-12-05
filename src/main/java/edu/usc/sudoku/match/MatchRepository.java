@@ -263,7 +263,9 @@ public class MatchRepository {
     /** Builds filter clauses from fixed SQL fragments; values are always bound as parameters. */
     private static String filterSql(HistoryFilter filter) {
         StringBuilder sql = new StringBuilder();
-        if (filter.mode() != null) {
+        if (filter.mode() == GameMode.RANKED) {
+            sql.append(" AND m.game_mode IN ('ranked', 'shared')"); // "ranked" covers both board styles
+        } else if (filter.mode() != null) {
             sql.append(" AND m.game_mode = :mode");
         }
         if (filter.difficulty() != null) {
@@ -281,7 +283,7 @@ public class MatchRepository {
     }
 
     private static JdbcClient.StatementSpec bindFilter(JdbcClient.StatementSpec spec, HistoryFilter filter) {
-        if (filter.mode() != null) {
+        if (filter.mode() != null && filter.mode() != GameMode.RANKED) {
             spec = spec.param("mode", filter.mode().id());
         }
         if (filter.difficulty() != null) {

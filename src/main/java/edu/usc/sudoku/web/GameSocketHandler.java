@@ -32,13 +32,17 @@ import tools.jackson.databind.ObjectMapper;
  * The live-game protocol at {@code /ws}. Messages are JSON objects with a {@code type}:
  *
  * <pre>
- * client -> server: ping | queue.join {mode, difficulty} | queue.leave | practice.start {difficulty}
+ * client -> server: ping | queue.join {mode, difficulty, board?} | queue.leave | practice.start {difficulty}
  *                   | practice.leave | move {row, col, value} | erase {row, col} | forfeit | resume
  * server -> client: welcome | pong | queue.joined | queue.left | queue.error | match.found | match.started
- *                   | match.state | move.result | move.rejected | opponent.progress | opponent.status
+ *                   | match.state | move.result | move.rejected | opponent.progress | opponent.status | board.update
  *                   | match.over | practice.started | practice.over | practice.left | leaderboard.updated
  *                   | session.replaced | error
  * </pre>
+ *
+ * Ranked matches are played on individual boards or, with {@code board: "shared"}, on one shared
+ * board (reported back as {@code mode: "shared"}). In shared-board matches {@code board.update} shows
+ * each player the opponent's changes (claimed cells, wrong entries and erasures) and both scores.
  *
  * Handlers run on WebSocket I/O threads, so they only validate input and hand work to the
  * matchmaker or to a game's own thread.
@@ -144,6 +148,14 @@ public class GameSocketHandler extends TextWebSocketHandler {
 
     private void joinQueue(Authentication auth, String playerId, JsonNode msg) {
         GameMode mode = GameMode.fromId(msg.path("mode").asString(null));
+        String board = msg.path("board").asString("individual");
+        if (mode == GameMode.RANKED && "shared".equals(board)) {
+            mode = GameMode.SHARED; // ranked, on a shared board
+        } else if (!"individual".equals(board) && !"shared".equals(board)) {
+            throw new IllegalArgumentException("Choose individual boards or a shared board.");
+        } else if ("shared".equals(board) && mode != GameMode.SHARED) {
+            throw new IllegalArgumentException("Shared boards are only available in ranked matches.");
+        }
         Difficulty difficulty = Difficulty.fromId(msg.path("difficulty").asString(null));
         if (mode == GameMode.PRACTICE) {
             throw new IllegalArgumentException("Practice starts right away; it doesn't need an opponent.");

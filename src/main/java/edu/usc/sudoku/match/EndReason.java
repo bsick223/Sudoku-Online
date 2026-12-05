@@ -10,8 +10,10 @@ public enum EndReason {
     FORFEIT,
     /** A player disconnected and did not return within the grace period. */
     ABANDONED,
-    /** The time limit expired; the player with more correct cells wins. */
-    TIME_LIMIT;
+    /** The time limit expired; the player with more correct cells (shared board: the higher score) wins. */
+    TIME_LIMIT,
+    /** Shared board: every cell was claimed; the higher score wins. */
+    BOARD_FULL;
 
     public String id() {
         return name().toLowerCase(Locale.ROOT);

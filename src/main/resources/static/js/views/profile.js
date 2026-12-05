@@ -92,7 +92,7 @@ function overview(el) {
           h('span', { class: 'n' }, String(i + 1)),
           g.mode === 'practice' ? h('span', { class: 'avatar sm' }, icon('target')) : avatar(g.opponentAvatar, 'sm'),
           h('span', null, g.mode === 'practice' ? `practice · ${g.difficulty}` : `vs. ${g.opponent}`,
-            h('span', { class: 'sub' }, `${g.mode} · ${g.difficulty} · ${formatDate(g.endedAt)}`)),
+            h('span', { class: 'sub' }, `${modeName(g.mode)} · ${g.difficulty} · ${formatDate(g.endedAt)}`)),
           resultLabel(g.result))))
         : h('p', { class: 'muted' }, 'No games yet. ', h('a', { class: 'link strong', href: '#/play' }, 'Play your first match')),
       h('h2', { class: 'section-title' }, 'Achievements'),
@@ -236,7 +236,7 @@ function history(el) {
     return { r, button };
   });
   const period = select([['all', 'all time'], ['7d', 'last 7 days'], ['30d', 'last 30 days']], (v) => { filter.period = v; filter.page = 0; load(); }, 'Time period');
-  const mode = select([['all', 'all modes'], ['ranked', 'ranked'], ['casual', 'casual'], ['practice', 'practice']], (v) => { filter.mode = v; filter.page = 0; load(); }, 'Game mode');
+  const mode = select([['all', 'all modes'], ['ranked', 'ranked (all boards)'], ['shared', 'ranked · shared board'], ['casual', 'casual'], ['practice', 'practice']], (v) => { filter.mode = v; filter.page = 0; load(); }, 'Game mode');
   const tableBox = h('div', { class: 'table-wrap' });
   const pager = h('div', { class: 'pager' });
   const statsLine = h('span', { class: 'muted' });
@@ -258,7 +258,7 @@ function history(el) {
           h('thead', null, h('tr', null, ['opponent', 'result', 'date', 'time', 'rating', 'change'].map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', null, data.rows.map((g) => h('tr', null,
             h('td', { class: 'opp' }, g.mode === 'practice' ? 'practice puzzle' : `vs. ${g.opponent}`,
-              h('span', { class: 'tag' }, `${g.mode} · ${g.difficulty}`)),
+              h('span', { class: 'tag' }, `${modeName(g.mode)} · ${g.difficulty}`)),
             h('td', null, resultLabel(g.result)),
             h('td', null, formatDate(g.endedAt)),
             h('td', null, g.durationMillis !== null ? formatClock(g.durationMillis) : '—'),
@@ -532,4 +532,9 @@ function guestProfile(root) {
       h('div', { class: 'stack' },
         h('a', { class: 'btn wide', href: '#/register' }, 'create account'),
         h('a', { class: 'link', href: '#/login' }, 'I already have an account'))))));
+}
+
+/** History label for a game mode; shared-board matches are a kind of ranked match. */
+function modeName(mode) {
+  return mode === 'shared' ? 'ranked · shared board' : mode;
 }

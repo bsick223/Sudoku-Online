@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS guests (
 -- Every match (ranked or casual) and every solved practice puzzle (player 2 empty).
 CREATE TABLE IF NOT EXISTS matches (
     match_id               INT          NOT NULL AUTO_INCREMENT,
-    game_mode              VARCHAR(10)  NOT NULL,        -- ranked, casual, practice
+    game_mode              VARCHAR(10)  NOT NULL,        -- ranked, shared (ranked on a shared board), casual, practice
     difficulty             VARCHAR(10)  NOT NULL,        -- easy, medium, hard
     status                 VARCHAR(15)  NOT NULL,        -- waiting, in_progress, completed, abandoned, cancelled
     player1_id             INT          NULL,            -- NULL when player 1 is a guest
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS matches (
     player2_board          CHAR(81)     NULL,
     winner_id              INT          NULL,            -- registered winner, if any
     winner_slot            TINYINT      NULL,            -- 1 or 2; NULL for a draw or no-contest
-    end_reason             VARCHAR(15)  NULL,            -- solved, forfeit, abandoned, time_limit
+    end_reason             VARCHAR(15)  NULL,            -- solved, forfeit, abandoned, time_limit, board_full
     player1_mistakes       INT          NOT NULL DEFAULT 0,
     player2_mistakes       INT          NOT NULL DEFAULT 0,
     player1_rating_before  INT          NULL,            -- ratings are recorded for ranked matches only

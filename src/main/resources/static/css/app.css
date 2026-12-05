@@ -282,6 +282,9 @@ select.input { appearance: none; background-image: none; padding-right: 44px; }
 .mode-switch button.on { background: var(--ink); color: #fff; }
 .mode-switch button[disabled] { opacity: 0.55; cursor: not-allowed; }
 .mode-switch svg { width: 15px; height: 15px; }
+.mode-switch.sub { display: flex; width: fit-content; margin-top: 10px; padding: 4px; background: var(--lav-faint); }
+.mode-switch.sub button { padding: 7px 16px; font-size: 15px; }
+.mode-switch.sub button.on { background: var(--lav); color: var(--ink); }
 .mode-blurb { color: var(--muted); margin: 12px 0 0; min-height: 22px; }
 
 .diff-cards { display: flex; justify-content: center; gap: clamp(12px, 3vw, 34px); margin: 34px 0 30px; flex-wrap: wrap; }
@@ -550,6 +553,13 @@ table.history td .tag { display: inline-block; margin-left: 6px; font-size: 12px
 .opp-card.away { outline: 2px dashed var(--danger); outline-offset: 3px; }
 .opp-card.practice { background: var(--lav-faint); }
 .opp-card.practice .big { font-size: 40px; font-weight: 700; color: var(--ink); line-height: 1; }
+.scoreboard { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.scoreboard .side { background: #fff; border-radius: 14px; padding: 10px 8px; text-align: center; border-top: 4px solid var(--accent); }
+.scoreboard .side.them { border-top-color: #b4541f; }
+.scoreboard .pts { font-size: 30px; font-weight: 800; color: var(--ink); line-height: 1.1; }
+.scoreboard .name { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scoreboard .detail { font-size: 12px; color: #555a70; }
+.scoreboard .side.leading .pts::after { content: " ★"; font-size: 16px; color: var(--warning); }
 
 .minimap rect.box { fill: #fff; }
 .minimap rect.done { fill: #9092a7; }
@@ -588,6 +598,7 @@ table.history td .tag { display: inline-block; margin-left: 6px; font-size: 12px
   --wrong-bg: #ffe0e3;
   --wrong: #d63b4a;
   --note: color-mix(in srgb, var(--accent) 80%, var(--given));
+  --theirs: #b4541f;        /* shared board: cells the opponent claimed */
 
   position: relative;
   width: var(--board); aspect-ratio: 1;
@@ -599,6 +610,7 @@ table.history td .tag { display: inline-block; margin-left: 6px; font-size: 12px
 }
 :root[data-board="paper"] .board, .board[data-theme="paper"] {
   --cell-bg: #f6f0e6; --given: #3b3024; --thin: #d3c6b1; --thick: #4a3c2c; --wrong-bg: #f9d9d4;
+  --theirs: #9c4316;
 }
 :root[data-board="dark"] .board, .board[data-theme="dark"] {
   --cell-bg: #282a43; --given: #eceef9; --thin: #484a66; --thick: #9da1c9;
@@ -608,6 +620,7 @@ table.history td .tag { display: inline-block; margin-left: 6px; font-size: 12px
   --selected: color-mix(in srgb, var(--accent) 62%, var(--cell-bg));
   --wrong-bg: #5a2a3a; --wrong: #ff8a96;
   --note: color-mix(in srgb, var(--accent) 45%, #ffffff);
+  --theirs: #f2a571;
 }
 :root[data-board="light"] .board, .board[data-theme="light"] { --cell-bg: #ffffff; }
 
@@ -631,11 +644,14 @@ table.history td .tag { display: inline-block; margin-left: 6px; font-size: 12px
 .cell.bb { border-bottom: 3px solid var(--thick); }
 .cell.given { cursor: default; }
 .cell.user { color: var(--user); font-weight: 500; }
+.cell.mine { font-weight: 700; }
+.cell.theirs { color: var(--theirs); font-weight: 700; background: color-mix(in srgb, var(--theirs) 12%, var(--cell-bg)); }
 .cell.peer { background: var(--peer); }
 .cell.same { background: var(--same); }
 .cell.selected { background: var(--selected); }
 .cell.wrong { background: var(--wrong-bg); color: var(--wrong); }
 .cell.wrong.selected { background: color-mix(in srgb, var(--wrong-bg) 70%, var(--selected)); }
+.cell.wrong.theirs { box-shadow: inset 0 0 0 3px var(--theirs); } /* shared board: the opponent's mistake */
 .cell.pending { opacity: 0.6; }
 .cell.pop { animation: pop 0.25s ease; }
 @keyframes pop { 0% { transform: scale(0.8); } 60% { transform: scale(1.08); } 100% { transform: scale(1); } }

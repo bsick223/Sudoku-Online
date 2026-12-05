@@ -228,6 +228,24 @@ class MatchmakingServiceTest {
     }
 
     @Test
+    @DisplayName("Ranked on a shared board: accounts only, its own queue, and the rating window applies")
+    void sharedBoardRanked() {
+        GuestPlayer guest = new GuestPlayer("g2", "Guest 2222");
+        assertThatThrownBy(() -> matchmaking.joinQueue(guest, GameMode.SHARED, Difficulty.EASY))
+                .isInstanceOf(IllegalArgumentException.class);
+        Player me = player(20, 1000);
+        Player individual = player(21, 1000);
+        Player far = player(22, 2500);
+        Player near = player(23, 1050);
+        matchmaking.joinQueue(me, GameMode.SHARED, Difficulty.EASY);
+        matchmaking.joinQueue(individual, GameMode.RANKED, Difficulty.EASY);
+        matchmaking.joinQueue(far, GameMode.SHARED, Difficulty.EASY);
+        assertThat(matchmaking.findOpponent(me)).isNull(); // other board style, or outside the rating window
+        matchmaking.joinQueue(near, GameMode.SHARED, Difficulty.EASY);
+        assertThat(matchmaking.findOpponent(me)).isEqualTo(near);
+    }
+
+    @Test
     @DisplayName("Concurrency: 40 players joining from 40 threads are each paired exactly once")
     void concurrentJoinsPairEveryoneOnce() throws Exception {
         int players = 40;

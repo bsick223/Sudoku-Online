@@ -5,6 +5,7 @@ These scripts drive real Chrome windows through the game as players would. They 
 | Script | What it does |
 |---|---|
 | `e2e_match.py` | Two players register, queue for ranked easy, get the same puzzle, and one solves it (with a deliberate mistake, a pencil note and an undo). Checks the win/loss dialogs (+16 / −16), the live leaderboard, history, achievements and settings pages, and saves screenshots. |
+| `e2e_shared.py` | Two players queue for ranked easy on a **shared board**. Checks that each sees the other's claimed cells, wrong entries and erasures; that you can't erase the opponent's entry but can type over it; that the board survives a reload; and the board-full result (score and ±16 rating). |
 | `e2e_flows.py` | Guest practice, then guest → account conversion (XP and history kept); a casual match with reload-and-resume and a forfeit; rebinding erase to Delete; forgot/reset password using the link printed in the server log; logout; mobile layout. |
 
 ## Running them

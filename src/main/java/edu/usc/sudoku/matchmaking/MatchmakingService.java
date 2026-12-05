@@ -46,7 +46,7 @@ import edu.usc.sudoku.puzzle.PuzzlePool;
  * outside the lock so a slow database never blocks other players from joining.
  *
  * <p><b>Pairing.</b> Casual queues pair the two longest-waiting players. Ranked queues pair a player
- * with the opponent whose rating is closest, among those within a rating window that starts at
+ * (individual or shared board) with the opponent whose rating is closest, among those within a rating window that starts at
  * {@code baseRatingWindow} and widens by {@code windowGrowth} every {@code windowGrowthInterval};
  * equal distances go to whoever joined first.
  */
@@ -79,7 +79,7 @@ public class MatchmakingService {
         this.mirror = mirror;
         this.settings = properties.matchmaking();
         this.clock = clock;
-        for (GameMode mode : List.of(GameMode.RANKED, GameMode.CASUAL)) {
+        for (GameMode mode : List.of(GameMode.RANKED, GameMode.CASUAL, GameMode.SHARED)) {
             for (Difficulty difficulty : Difficulty.values()) {
                 queues.put(new QueueKey(mode, difficulty), new ArrayList<>());
             }
@@ -114,7 +114,7 @@ public class MatchmakingService {
         if (mode == GameMode.PRACTICE) {
             throw new IllegalArgumentException("Practice doesn't use matchmaking.");
         }
-        if (mode == GameMode.RANKED && player.isGuest()) {
+        if (mode.isRated() && player.isGuest()) {
             throw new IllegalArgumentException("Create an account to play ranked matches.");
         }
         QueueEntry entry;
@@ -293,8 +293,8 @@ public class MatchmakingService {
             if (candidate == entry || candidate.playerId().equals(entry.playerId()) || taken.contains(candidate)) {
                 continue;
             }
-            if (entry.mode() == GameMode.CASUAL) {
-                return candidate; // queue order: longest-waiting first
+            if (!entry.mode().isRated()) {
+                return candidate; // casual: longest-waiting first
             }
             int distance = Math.abs(candidate.rating() - entry.rating());
             if (distance > window) {
