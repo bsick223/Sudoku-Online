@@ -1,4 +1,5 @@
 """Black-box end-to-end test of previews: the start-of-match vote, and peeking at the opponent's board."""
+import math
 import os
 import random
 import sys
@@ -12,6 +13,7 @@ os.makedirs(OUT, exist_ok=True)
 SUFFIX = str(random.randint(1000, 9999))
 PASSWORD = "cedar river moon lantern"
 errors = []
+WIDTH = int(os.environ.get("WIDTH", "1440"))  # browser window width, to check narrow layouts
 sys.stdout.reconfigure(encoding="utf-8")
 
 
@@ -77,8 +79,8 @@ def wait_playing(page):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", headless=True)
-    a = browser.new_context(viewport={"width": 1440, "height": 1000}).new_page()
-    b = browser.new_context(viewport={"width": 1440, "height": 1000}).new_page()
+    a = browser.new_context(viewport={"width": WIDTH, "height": 1000}).new_page()
+    b = browser.new_context(viewport={"width": WIDTH, "height": 1000}).new_page()
     watch(a, "A")
     watch(b, "B")
     alice, bob = f"alice_{SUFFIX}", f"bob_{SUFFIX}"
@@ -98,6 +100,7 @@ with sync_playwright() as p:
     wait_playing(a)
     wait_playing(b)
     expect(a.get_by_role("button", name="preview (3 left)")).to_be_enabled()
+    shot(a, "p02b-before-preview")
 
     texts = a.locator(".board .cell").all_inner_texts()
     givens = [int(t) if t.strip().isdigit() else 0 for t in texts]
@@ -112,6 +115,7 @@ with sync_playwright() as p:
     b.wait_for_selector(".board .cell.wrong", timeout=5000)
 
     # Alice previews Bob's board.
+    board_top = a.locator(".board").bounding_box()["y"]
     a.get_by_role("button", name="preview (3 left)").click()
     grid = a.locator(".preview-grid")
     expect(grid).to_be_visible(timeout=5000)
@@ -120,13 +124,19 @@ with sync_playwright() as p:
     shown = [t for t in grid.locator("text").all_inner_texts()]
     assert len(shown) == sum(1 for g in givens if g), "only starting numbers are shown, never the opponent's"
     expect(a.locator(".preview-tag")).to_contain_text("preview ·")
-    expect(a.get_by_role("button", name="preview (2 left)")).to_be_disabled()  # one at a time
+    # while it shows, the card shows only the preview: no button, name row, rating or progress bar
+    expect(a.locator(".opp-card .preview-btn")).to_be_hidden()
+    expect(a.locator(".opp-card .grow")).to_be_hidden()
+    expect(a.locator(".preview-info")).to_contain_text(f"{bob}'s board")
+    expect(a.locator(".preview-pct")).to_have_text(f"{math.floor(100 / len(empties) + 0.5)}%")  # 1 cell correct
     shot(a, "p03-preview-showing")
+    assert a.locator(".board").bounding_box()["y"] == board_top, "the board moved when the preview opened"
     expect(b.get_by_text(f"{alice} previewed your board (2 left)")).to_be_visible(timeout=5000)
     shot(b, "p04-bob-notified")
 
     # After 5 seconds the preview closes and the minimap is back.
     expect(grid).to_be_hidden(timeout=7000)
+    assert a.locator(".board").bounding_box()["y"] == board_top, "the board moved when the preview closed"
     expect(a.locator(".minimap")).to_be_visible()
     expect(a.get_by_role("button", name="preview (2 left)")).to_be_enabled()
 

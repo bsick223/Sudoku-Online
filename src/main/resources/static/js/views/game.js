@@ -150,18 +150,34 @@ export function gameView(root) {
     oppCard.className = `opp-card${game.opponentConnected ? '' : ' away'}`;
     const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${opponent.name}'s progress` },
       h('i', { style: { width: `${pct}%` } }));
-    const showing = game.preview && game.preview.until > Date.now();
-    mount(oppCard,
-      showing
-        ? previewGrid(game.preview.cells, game.givens, `Preview of ${opponent.name}'s board: shaded cells are filled, red cells are wrong`)
-        : minimap(progress, `${opponent.name} has completed ${plural(bitCount(progress.rows), 'row')}, ${plural(bitCount(progress.cols), 'column')} and ${plural(bitCount(progress.boxes), 'box', 'boxes')}`),
-      showing ? previewClock : null,
+    const normal = [
+      minimap(progress, `${opponent.name} has completed ${plural(bitCount(progress.rows), 'row')}, ${plural(bitCount(progress.cols), 'column')} and ${plural(bitCount(progress.boxes), 'box', 'boxes')}`),
       previewControl(),
       h('div', { class: 'grow' },
         h('div', { class: 'who' }, avatar(opponent.avatar, 'xs'), h('span', { class: 'uname' }, opponent.name)),
         bar,
         h('div', { class: 'sub' }, opponent.rating ? `rating ${opponent.rating} · ${pct}% solved` : `${pct}% solved`),
-        game.opponentConnected ? null : h('div', { class: 'sub', style: { color: 'var(--danger)' } }, 'disconnected')));
+        game.opponentConnected ? null : h('div', { class: 'sub', style: { color: 'var(--danger)' } }, 'disconnected')),
+    ];
+    if (!(game.preview && game.preview.until > Date.now())) {
+      mount(oppCard, ...normal);
+      return;
+    }
+    // While a preview is showing, the card shows only the preview and the opponent's progress at
+    // that moment. The usual contents stay in place, invisible, so the card keeps its size and the
+    // board below doesn't jump; the preview is laid over them.
+    const seen = game.preview.progress || progress;
+    const seenPct = seen.total ? Math.round((seen.correct / seen.total) * 100) : 0;
+    oppCard.classList.add('previewing');
+    mount(oppCard,
+      h('div', { class: 'opp-normal', 'aria-hidden': 'true' }, normal),
+      h('div', { class: 'preview-box' },
+        previewGrid(game.preview.cells, game.givens, `Preview of ${opponent.name}'s board: shaded cells are filled, red cells are wrong`),
+        h('div', { class: 'preview-info' },
+          h('div', { class: 'preview-who' }, `${opponent.name}'s board`),
+          h('div', { class: 'preview-pct', 'aria-label': `${seenPct}% solved` }, `${seenPct}%`),
+          h('div', { class: 'sub' }, 'solved'),
+          previewClock)));
   }
 
   /** The preview button (when both players allowed previews), or a note that previews are off. */
@@ -169,10 +185,9 @@ export function gameView(root) {
     const p = game.previews;
     if (!p.offered || game.status === 'over' || p.voting) return null;
     if (!p.enabled) return h('div', { class: 'sub' }, 'previews off');
-    const showing = game.preview && game.preview.until > Date.now();
     const button = h('button', {
       class: 'btn small secondary preview-btn', type: 'button',
-      disabled: game.status !== 'playing' || p.usesLeft <= 0 || showing,
+      disabled: game.status !== 'playing' || p.usesLeft <= 0,
       title: `See which cells ${game.opponent?.name || 'your opponent'} has filled for ${Math.round(p.durationMs / 1000)} seconds`,
     }, icon('eye'), ` preview (${p.usesLeft} left)`);
     button.addEventListener('click', () => requestPreview());
