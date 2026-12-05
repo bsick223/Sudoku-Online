@@ -14,7 +14,7 @@ The automated suite implements the team's **Testing Plan**. Each JUnit test's di
 - **Separate test database:** integration tests run the whole application against an in-memory H2 database in MySQL compatibility mode. It is created fresh and emptied before every test, so tests never touch the real MySQL data and need no MySQL server.
 - **Regression:** the suite runs on every `mvnw test` and `mvnw package`. When a defect is found, it is reproduced as a test before it is fixed.
 
-**Latest result:** 151 tests, 0 failures, 0 errors (about 1 minute). The suite was also run three times in a row to check that the concurrency tests are stable.
+**Latest result:** 157 tests, 0 failures, 0 errors (about 1 minute). The suite was also run three times in a row to check that the concurrency tests are stable.
 
 ## Test types
 

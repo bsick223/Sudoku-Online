@@ -35,6 +35,11 @@ import edu.usc.sudoku.puzzle.SudokuPuzzle;
  * disconnect, the clock) arrives as an event on one {@link BlockingQueue} and is handled by the match
  * thread alone, so the outcome is decided exactly once, in arrival order, even when both players
  * finish at nearly the same moment. WebSocket threads only enqueue work and return immediately.
+ *
+ * <p><b>Previews.</b> Before an individual-board match, both players are asked whether to allow
+ * previews. Only if both agree may each player, a limited number of times, look at which cells the
+ * opponent has filled (never the numbers) for a few seconds. Votes and preview requests are events
+ * too, so the match thread counts them exactly once.
  */
 public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Listener, SharedBoardGame.Listener {
 
@@ -59,7 +64,14 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     private static final Logger log = LoggerFactory.getLogger(CompetitiveMatch.class);
     private static final long TICK_MILLIS = 200;
 
-    private sealed interface Event permits Solved, BoardFull, Forfeit, Disconnected, Reconnected {
+    private sealed interface Event permits Solved, BoardFull, Forfeit, Disconnected, Reconnected, PreviewVote,
+            PreviewRequest {
+    }
+
+    private record PreviewVote(String playerId, boolean allow) implements Event {
+    }
+
+    private record PreviewRequest(String playerId) implements Event {
     }
 
     private record BoardFull() implements Event {
@@ -102,6 +114,15 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     private volatile long currentTime;
     private volatile Map<String, PlayerOutcome> recordedOutcomes = Map.of();
     private volatile Runnable onClose = () -> { };
+    private volatile long countdownEnds = Long.MAX_VALUE;
+
+    // Previews: offered on individual boards when the vote is configured; votes and uses are only
+    // changed by the match thread and read by others (stateFor).
+    private final boolean previewsOffered;
+    private final Map<String, Boolean> previewVotes = new ConcurrentHashMap<>();
+    private final Map<String, Integer> previewsLeft = new ConcurrentHashMap<>();
+    private volatile boolean previewVoteOpen;
+    private volatile boolean previewsEnabled;
 
     public CompetitiveMatch(String matchID, GameMode mode, SudokuPuzzle puzzle, Player player1, Player player2,
                             MatchTimings timings, PlayerNotifier notifier, MatchRecorder recorder,
@@ -138,6 +159,8 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
             this.game2 = new SudokuGame(puzzle, player2, this);
             this.shared = null;
         }
+        // On a shared board you already see everything, so previews are only for individual boards.
+        this.previewsOffered = shared == null && timings.previewVoteMillis() > 0;
     }
 
     /** Whether both players play on one shared board. */
@@ -185,8 +208,9 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     }
 
     /**
-     * Announces the pairing, waits out the countdown (still handling forfeits and disconnects), then
-     * starts both players' game threads at the same moment.
+     * Announces the pairing, collects the "allow previews?" answers (when offered), waits out the
+     * countdown (still handling forfeits and disconnects), then starts both players' game threads at
+     * the same moment.
      */
     public void startMatch() throws InterruptedException {
         boolean ranked = mode.isRated();
@@ -201,15 +225,26 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                     .with("you", Msg.player(me, ranked))
                     .with("opponent", Msg.player(them, ranked))
                     .with("countdownMs", timings.countdownMillis())
-                    .with("timeLimitMs", timings.timeLimitMillis()));
+                    .with("timeLimitMs", timings.timeLimitMillis())
+                    .with("previews", Msg.object()
+                            .with("offered", previewsOffered)
+                            .with("voteMs", previewsOffered ? timings.previewVoteMillis() : 0)
+                            .with("uses", timings.previewUses())
+                            .with("durationMs", timings.previewMillis())));
         }
-        long countdownEnds = createdAt + timings.countdownMillis();
+        long voteEnds = createdAt + timings.previewVoteMillis();
+        previewVoteOpen = previewsOffered;
+        countdownEnds = previewsOffered ? Long.MAX_VALUE : createdAt + timings.countdownMillis();
         while (outcome.get() == null) {
-            long wait = countdownEnds - clock.millis();
-            if (wait <= 0) {
+            long now = clock.millis();
+            if (previewVoteOpen && (previewVotes.size() == 2 || now >= voteEnds)) {
+                decidePreviews(now); // the countdown starts once both have answered or time is up
+            }
+            long wait = (previewVoteOpen ? voteEnds : countdownEnds) - now;
+            if (!previewVoteOpen && wait <= 0) {
                 break;
             }
-            Event event = events.poll(Math.min(wait, TICK_MILLIS), TimeUnit.MILLISECONDS);
+            Event event = events.poll(Math.max(1, Math.min(wait, TICK_MILLIS)), TimeUnit.MILLISECONDS);
             currentTime = clock.millis();
             if (event != null) {
                 handle(event);
@@ -239,8 +274,95 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
         notifier.send(player2.getPlayerID(), started);
     }
 
+    /** Closes the vote: previews are on only if both players said yes; no answer counts as no. */
+    private void decidePreviews(long now) {
+        previewVoteOpen = false;
+        Boolean vote1 = previewVotes.get(player1.getPlayerID());
+        Boolean vote2 = previewVotes.get(player2.getPlayerID());
+        previewsEnabled = Boolean.TRUE.equals(vote1) && Boolean.TRUE.equals(vote2);
+        if (previewsEnabled) {
+            previewsLeft.put(player1.getPlayerID(), timings.previewUses());
+            previewsLeft.put(player2.getPlayerID(), timings.previewUses());
+        }
+        countdownEnds = now + timings.countdownMillis();
+        for (Player me : List.of(player1, player2)) {
+            notifier.send(me.getPlayerID(), Msg.of("previews.decided")
+                    .with("matchId", matchID)
+                    .with("enabled", previewsEnabled)
+                    .with("uses", previewsEnabled ? timings.previewUses() : 0)
+                    .with("durationMs", timings.previewMillis())
+                    .with("yourVote", previewVotes.get(me.getPlayerID()))
+                    .with("opponentVote", previewVotes.get(opponentOf(me).getPlayerID()))
+                    .with("countdownMs", timings.countdownMillis()));
+        }
+    }
+
+    /** Shows a player which cells the opponent has filled, if they still have a preview left. */
+    private void preview(String playerId) {
+        Player me = playerById(playerId);
+        if (me == null) {
+            return;
+        }
+        int left = previewsLeft.getOrDefault(playerId, 0);
+        String problem = !previewsEnabled ? "Previews are off for this match."
+                : status != MatchStatus.IN_PROGRESS || outcome.get() != null ? "Previews work only while the match is on."
+                : left <= 0 ? "You've used all your previews." : null;
+        if (problem != null) {
+            notifier.send(playerId, Msg.of("preview.rejected").with("matchId", matchID).with("reason", problem));
+            return;
+        }
+        previewsLeft.put(playerId, left - 1);
+        SudokuGame theirs = otherGame(gameFor(playerId));
+        notifier.send(playerId, Msg.of("preview.show")
+                .with("matchId", matchID)
+                .with("cells", previewOf(theirs))
+                .with("progress", Msg.progress(theirs.getProgress()))
+                .with("durationMs", timings.previewMillis())
+                .with("usesLeft", left - 1));
+        notifier.send(opponentOf(me).getPlayerID(), Msg.of("preview.used")
+                .with("matchId", matchID)
+                .with("by", me.getUsername())
+                .with("usesLeft", left - 1));
+    }
+
+    /**
+     * A board's progress without its numbers: per cell 'g' for a starting number, '1' for a correct
+     * entry, '2' for a wrong entry, '0' for empty.
+     */
+    private String previewOf(SudokuGame game) {
+        String board = game.getBoardSnapshot();
+        StringBuilder cells = new StringBuilder(81);
+        for (int i = 0; i < 81; i++) {
+            int row = i / 9;
+            int col = i % 9;
+            int value = board.charAt(i) - '0';
+            cells.append(puzzle.isGiven(row, col) ? 'g' : value == 0 ? '0'
+                    : value == puzzle.solutionAt(row, col) ? '1' : '2');
+        }
+        return cells.toString();
+    }
+
+    private Msg previewState(String playerId) {
+        long now = clock.millis();
+        return Msg.object()
+                .with("offered", previewsOffered)
+                .with("voting", previewVoteOpen)
+                .with("voteMsLeft", previewVoteOpen ? Math.max(0, createdAt + timings.previewVoteMillis() - now) : 0)
+                .with("yourVote", previewVotes.get(playerId))
+                .with("enabled", previewsEnabled)
+                .with("uses", timings.previewUses())
+                .with("usesLeft", previewsLeft.getOrDefault(playerId, 0))
+                .with("durationMs", timings.previewMillis());
+    }
+
     private void handle(Event event) {
         switch (event) {
+            case PreviewVote vote -> {
+                if (previewVoteOpen && playerById(vote.playerId()) != null) {
+                    previewVotes.putIfAbsent(vote.playerId(), vote.allow()); // the first answer counts
+                }
+            }
+            case PreviewRequest request -> preview(request.playerId());
             case Solved solved -> {
                 if (status == MatchStatus.IN_PROGRESS) {
                     Player winner = solved.game().getPlayer();
@@ -510,6 +632,19 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
     }
 
     @Override
+    public void votePreviews(String playerId, boolean allow) {
+        if (!previewsOffered) {
+            throw new IllegalStateException("Previews aren't offered in this match.");
+        }
+        events.offer(new PreviewVote(playerId, allow));
+    }
+
+    @Override
+    public void requestPreview(String playerId) {
+        events.offer(new PreviewRequest(playerId));
+    }
+
+    @Override
     public void playerDisconnected(String playerId) {
         events.offer(new Disconnected(playerId));
     }
@@ -556,9 +691,9 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                 .with("opponentProgress", Msg.progress(otherGame(mine).getProgress()))
                 .with("opponentConnected", notifier.isConnected(them.getPlayerID()))
                 .with("elapsedMs", status == MatchStatus.IN_PROGRESS ? now - startTime : 0)
-                .with("countdownMs", status == MatchStatus.WAITING
-                        ? Math.max(0, createdAt + timings.countdownMillis() - now) : 0)
-                .with("timeLimitMs", timings.timeLimitMillis());
+                .with("countdownMs", countdownLeft(now))
+                .with("timeLimitMs", timings.timeLimitMillis())
+                .with("previews", previewState(me.getPlayerID()));
     }
 
     /** Shared board after a reload: everything on the board, who entered it (from this player's view) and scores. */
@@ -593,9 +728,14 @@ public class CompetitiveMatch implements Runnable, GameSession, SudokuGame.Liste
                 .with("opponent", Msg.player(them, true))
                 .with("opponentConnected", notifier.isConnected(them.getPlayerID()))
                 .with("elapsedMs", status == MatchStatus.IN_PROGRESS ? now - startTime : 0)
-                .with("countdownMs", status == MatchStatus.WAITING
-                        ? Math.max(0, createdAt + timings.countdownMillis() - now) : 0)
+                .with("countdownMs", countdownLeft(now))
                 .with("timeLimitMs", timings.timeLimitMillis());
+    }
+
+    /** Countdown left before play starts; 0 once started (and while players are still answering). */
+    private long countdownLeft(long now) {
+        long ends = countdownEnds;
+        return status == MatchStatus.WAITING && ends != Long.MAX_VALUE ? Math.max(0, ends - now) : 0;
     }
 
     /** Rewrites a per-cell slot string ('1'/'2') so that 1 means this player and 2 the opponent. */

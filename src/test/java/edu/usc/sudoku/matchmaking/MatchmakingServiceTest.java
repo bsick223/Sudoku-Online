@@ -66,7 +66,8 @@ class MatchmakingServiceTest {
     void setUp() {
         SudokuProperties properties = new SudokuProperties(
                 new SudokuProperties.Matchmaking(400, 100, Duration.ofSeconds(10), 1600, Duration.ofMillis(300)),
-                new SudokuProperties.Match(Duration.ofSeconds(3), Duration.ofMinutes(30), Duration.ofSeconds(20)),
+                new SudokuProperties.Match(Duration.ofSeconds(3), Duration.ofMinutes(30), Duration.ofSeconds(20),
+                        Duration.ZERO, 3, Duration.ofSeconds(5)),
                 new SudokuProperties.Puzzles(1, 1),
                 new SudokuProperties.Security(Duration.ofDays(14), Duration.ofMinutes(30), ""),
                 null);

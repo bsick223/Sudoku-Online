@@ -16,7 +16,7 @@ A browser-based competitive Sudoku game. Two players get the same puzzle and rac
 | Build | Maven 3.9.11 through the included Maven Wrapper (`mvnw` / `mvnw.cmd`) |
 
 - **Run it:** see [DEPLOYMENT.md](DEPLOYMENT.md) (short version below).
-- **Tests:** see [TESTING.md](TESTING.md). 151 automated tests, all passing.
+- **Tests:** see [TESTING.md](TESTING.md). 157 automated tests, all passing.
 
 ---
 
@@ -55,6 +55,7 @@ No MySQL handy? `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=demo"` r
 - **Matchmaking:** join or leave a queue before the match. Ranked pairs the closest rating within a window (±400, widening by 100 every 10 seconds of waiting); ties go to whoever has waited longest.
 - **The board:** starting numbers are locked. Enter, change and erase answers with the mouse, touch or keyboard. Every entry is checked against the solution on the server and wrong ones turn red. Also: pencil notes, undo/redo, highlighting of the row, column, box and matching digits, a number pad that dims finished digits, and a timer.
 - **Opponent preview:** a minimap shows which of your opponent's rows, columns and boxes are complete, plus their progress bar. Their numbers are never shown.
+- **Previews (individual boards, ranked and casual):** when a match is found, both players are asked "allow previews?" (answer with the buttons or the **Y** / **N** keys; 10 seconds to answer; no answer counts as no). Only if both say yes, each player can peek at the opponent's board **3 times, 5 seconds each**. A preview shows the starting numbers and which cells the opponent has filled (shaded) or got wrong (red), never their numbers. The opponent is told each time ("alice previewed your board (2 left)"). Shared-board matches don't ask, since both players already see the whole board. The vote time, number of previews and length are settings (`sudoku.match.preview-*`).
 - **Fair endings:** the first correct board wins. A player who disconnects has 20 seconds to come back (reloading the page resumes the game exactly); otherwise they forfeit. You can forfeit on purpose. After 30 minutes, the player with more correct cells wins.
 
 ### Progress
@@ -90,7 +91,7 @@ No MySQL handy? `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=demo"` r
 | 6 | Leaderboard by rank with username, position and rank; find your own standing | Done |
 | 7 | *Optional* shared-board mode | Done (a ranked option: one board, live entries and mistakes, score = claimed − mistakes) |
 | 8 | *Optional* board skins | Done (Classic, Paper, Midnight plus accent colors) |
-| 9 | *Optional* opponent progress preview | Done (minimap plus progress bar) |
+| 9 | *Optional* opponent progress preview | Done (minimap plus progress bar; plus opt-in board previews, 3 × 5 s, when both players allow them) |
 | 10–12 | *Optional* chat, friends, private lobbies | Not implemented |
 
 ---
@@ -203,5 +204,5 @@ sudoku-online/
 │  ├─ application.properties            configuration
 │  ├─ schema.sql                        database schema (idempotent)
 │  └─ static/                           front end: index.html, css/, js/, fonts/ (Figtree, OFL)
-└─ src/test/java/edu/usc/sudoku/        151 JUnit tests named after Testing Plan IDs
+└─ src/test/java/edu/usc/sudoku/        157 JUnit tests named after Testing Plan IDs
 ```

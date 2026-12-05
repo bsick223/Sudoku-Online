@@ -18,6 +18,11 @@ public final class Msg extends LinkedHashMap<String, Object> {
         return message;
     }
 
+    /** A nested JSON object (no {@code type}). */
+    public static Msg object() {
+        return new Msg();
+    }
+
     public Msg with(String key, Object value) {
         put(key, value);
         return this;

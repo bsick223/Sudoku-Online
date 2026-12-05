@@ -34,9 +34,11 @@ import tools.jackson.databind.ObjectMapper;
  * <pre>
  * client -> server: ping | queue.join {mode, difficulty, board?} | queue.leave | practice.start {difficulty}
  *                   | practice.leave | move {row, col, value} | erase {row, col} | forfeit | resume
+ *                   | previews.vote {allow} | preview
  * server -> client: welcome | pong | queue.joined | queue.left | queue.error | match.found | match.started
  *                   | match.state | move.result | move.rejected | opponent.progress | opponent.status | board.update
- *                   | match.over | practice.started | practice.over | practice.left | leaderboard.updated
+ *                   | match.over | previews.decided | preview.show | preview.used | preview.rejected
+ *                   | practice.started | practice.over | practice.left | leaderboard.updated
  *                   | session.replaced | error
  * </pre>
  *
@@ -133,6 +135,9 @@ public class GameSocketHandler extends TextWebSocketHandler {
                 case "erase" -> activeGame(playerId).submitErase(playerId, intField(msg, "row"), intField(msg, "col"));
                 case "forfeit", "practice.leave" -> games.findByPlayer(playerId)
                         .ifPresent(active -> active.forfeit(playerId));
+                case "previews.vote" -> activeGame(playerId).votePreviews(playerId,
+                        msg.path("allow").isBoolean() && msg.path("allow").booleanValue());
+                case "preview" -> activeGame(playerId).requestPreview(playerId);
                 case "resume" -> games.findByPlayer(playerId).ifPresentOrElse(
                         active -> connections.send(playerId, active.stateFor(playerId)),
                         () -> connections.send(playerId, Msg.of("no.game")));

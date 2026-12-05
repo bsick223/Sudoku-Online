@@ -1,13 +1,13 @@
 // The game screen: board, clock, tools, number pad, opponent preview and the result dialog.
 import { h, mount, formatClock, openModal, closeModal, isModalOpen, signed, plural } from '../dom.js';
 import { icon, avatar } from '../icons.js';
-import { createBoard, minimap } from '../board.js';
+import { createBoard, minimap, previewGrid } from '../board.js';
 import { on, emit, activePrefs, isGuest } from '../store.js';
 import { digitOf, keyId, moveOf } from '../keys.js';
 import { isOpen as socketOpen, reconnectNow } from '../socket.js';
 import {
   state, inputDigit, eraseCell, undo, redo, toggleNotes, forfeit, dismissGame, digitCounts,
-  joinQueue, startPractice,
+  joinQueue, startPractice, votePreviews, requestPreview, expirePreview,
 } from '../game-state.js';
 import { modeLabel } from './play.js';
 
@@ -44,6 +44,21 @@ export function gameView(root) {
   const banner = h('div', { class: 'banner', hidden: true, role: 'status' });
 
   const oppCard = h('div', { class: 'opp-card' });
+  const previewClock = h('span', { class: 'preview-tag', role: 'timer' });
+
+  // "Allow previews?" shown over the board before the countdown. Built once so the buttons stay
+  // clickable while the seconds tick.
+  const allowBtn = h('button', { class: 'btn small', type: 'button', 'aria-keyshortcuts': 'Y' },
+    'allow previews', h('kbd', { class: 'key-hint', 'aria-hidden': 'true' }, 'Y'));
+  const declineBtn = h('button', { class: 'btn small secondary', type: 'button', 'aria-keyshortcuts': 'N' },
+    'no thanks', h('kbd', { class: 'key-hint', 'aria-hidden': 'true' }, 'N'));
+  allowBtn.addEventListener('click', () => votePreviews(true));
+  declineBtn.addEventListener('click', () => votePreviews(false));
+  const voteText = h('p');
+  const voteActions = h('div', { class: 'actions' }, declineBtn, allowBtn);
+  const voteStatus = h('div', { class: 'status', 'aria-live': 'polite' });
+  const votePrompt = h('div', { class: 'vote-prompt', role: 'dialog', 'aria-label': 'Allow previews?' },
+    h('h2', null, 'allow previews?'), voteText, voteActions, voteStatus);
 
   const toolUndo = toolButton('undo', 'Undo', prefs.keybinds.undo, () => undo());
   const toolErase = toolButton('eraser', 'Erase', prefs.keybinds.erase, () => eraseCell(selected));
@@ -135,13 +150,33 @@ export function gameView(root) {
     oppCard.className = `opp-card${game.opponentConnected ? '' : ' away'}`;
     const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${opponent.name}'s progress` },
       h('i', { style: { width: `${pct}%` } }));
+    const showing = game.preview && game.preview.until > Date.now();
     mount(oppCard,
-      minimap(progress, `${opponent.name} has completed ${plural(bitCount(progress.rows), 'row')}, ${plural(bitCount(progress.cols), 'column')} and ${plural(bitCount(progress.boxes), 'box', 'boxes')}`),
+      showing
+        ? previewGrid(game.preview.cells, game.givens, `Preview of ${opponent.name}'s board: shaded cells are filled, red cells are wrong`)
+        : minimap(progress, `${opponent.name} has completed ${plural(bitCount(progress.rows), 'row')}, ${plural(bitCount(progress.cols), 'column')} and ${plural(bitCount(progress.boxes), 'box', 'boxes')}`),
+      showing ? previewClock : null,
+      previewControl(),
       h('div', { class: 'grow' },
         h('div', { class: 'who' }, avatar(opponent.avatar, 'xs'), h('span', { class: 'uname' }, opponent.name)),
         bar,
         h('div', { class: 'sub' }, opponent.rating ? `rating ${opponent.rating} · ${pct}% solved` : `${pct}% solved`),
         game.opponentConnected ? null : h('div', { class: 'sub', style: { color: 'var(--danger)' } }, 'disconnected')));
+  }
+
+  /** The preview button (when both players allowed previews), or a note that previews are off. */
+  function previewControl() {
+    const p = game.previews;
+    if (!p.offered || game.status === 'over' || p.voting) return null;
+    if (!p.enabled) return h('div', { class: 'sub' }, 'previews off');
+    const showing = game.preview && game.preview.until > Date.now();
+    const button = h('button', {
+      class: 'btn small secondary preview-btn', type: 'button',
+      disabled: game.status !== 'playing' || p.usesLeft <= 0 || showing,
+      title: `See which cells ${game.opponent?.name || 'your opponent'} has filled for ${Math.round(p.durationMs / 1000)} seconds`,
+    }, icon('eye'), ` preview (${p.usesLeft} left)`);
+    button.addEventListener('click', () => requestPreview());
+    return button;
   }
 
   /** Shared board: both scores side by side (score = cells claimed - mistakes). */
@@ -178,7 +213,13 @@ export function gameView(root) {
     } else {
       clock.hidden = true;
     }
-    if (game.status === 'countdown') {
+    if (game.preview) {
+      if (expirePreview(now)) renderOpponent();
+      else previewClock.textContent = `preview · ${Math.max(1, Math.ceil((game.preview.until - now) / 1000))}s`;
+    }
+    if (game.status === 'countdown' && game.previews.voting) {
+      renderVote(now);
+    } else if (game.status === 'countdown') {
       const left = Math.max(0, Math.ceil((game.countdownEnds - now) / 1000));
       cover.hidden = false;
       cover.replaceChildren(h('div', null,
@@ -199,11 +240,37 @@ export function gameView(root) {
     if (message) banner.replaceChildren(...message);
   }
 
+  function renderVote(now) {
+    const p = game.previews;
+    cover.hidden = false;
+    if (cover.firstChild !== votePrompt) cover.replaceChildren(votePrompt);
+    const name = game.opponent?.name || 'your opponent';
+    voteText.textContent = `If you both agree, each of you can peek at the other's board ${p.uses} times, `
+      + `${Math.round(p.durationMs / 1000)} seconds each. You see which cells they've filled, never their numbers.`;
+    const secs = Math.max(0, Math.ceil((p.voteEnds - now) / 1000));
+    voteActions.hidden = p.yourVote !== null;
+    voteStatus.textContent = p.yourVote === null
+      ? `${secs}s to answer · no answer counts as no`
+      : `You said ${p.yourVote ? 'yes' : 'no'}. Waiting for ${name}… ${secs}s`;
+  }
+
   // ---------------------------------------------------------------- input
 
   function onKeyDown(event) {
     if (isModalOpen() || !state.game) return;
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    // "Allow previews?": Y answers yes, N no. While it's showing the board can't be edited, so these
+    // take priority over any game shortcut on the same key (N is Notes by default).
+    const p = state.game.previews;
+    if (state.game.status === 'countdown' && p.voting && p.yourVote === null
+        && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === 'y' || key === 'n') {
+        event.preventDefault();
+        votePreviews(key === 'y');
+        return;
+      }
+    }
     const id = keyId(event);
     const binds = prefs.keybinds;
     let handled = true;

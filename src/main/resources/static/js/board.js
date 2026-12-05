@@ -100,6 +100,34 @@ export function minimap(progress, label = 'Opponent progress') {
   return map;
 }
 
+/**
+ * A preview of the opponent's board: starting numbers, and which cells they have filled (shaded) or
+ * got wrong (red). cells is 81 characters: 'g' starting number, '1' correct, '2' wrong, '0' empty.
+ * Their own numbers are never shown.
+ */
+export function previewGrid(cells, givens, label = "Preview of your opponent's board") {
+  const map = svg('svg', { viewBox: '0 0 90 90', class: 'preview-grid', role: 'img', 'aria-label': label });
+  map.append(svg('rect', { x: 0, y: 0, width: 90, height: 90, class: 'bg' }));
+  for (let i = 0; i < 81; i++) {
+    const x = (i % 9) * 10;
+    const y = Math.floor(i / 9) * 10;
+    const kind = cells[i];
+    if (kind === '1' || kind === '2') {
+      map.append(svg('rect', { x: x + 1, y: y + 1, width: 8, height: 8, rx: 1.5, class: kind === '1' ? 'filled' : 'wrong' }));
+    } else if (kind === 'g') {
+      const t = svg('text', { x: x + 5, y: y + 7.6, 'text-anchor': 'middle', class: 'given' });
+      t.textContent = String(givens[i]);
+      map.append(t);
+    }
+  }
+  let lines = '';
+  for (let k = 1; k < 9; k++) if (k % 3) lines += `M${k * 10} 0V90M0 ${k * 10}H90`;
+  map.append(svg('path', { d: lines, class: 'thin' }));
+  map.append(svg('path', { d: 'M30 0V90M60 0V90M0 30H90M0 60H90', class: 'grid' }));
+  map.append(svg('rect', { x: 0.7, y: 0.7, width: 88.6, height: 88.6, class: 'grid' }));
+  return map;
+}
+
 /** Difficulty icon: a 3x3 grid with 3 (easy), 6 (medium) or 9 (hard) shaded squares. */
 export function difficultyIcon(level) {
   const shaded = { easy: 3, medium: 6, hard: 9 }[level] || 3;

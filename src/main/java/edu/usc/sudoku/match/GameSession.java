@@ -25,6 +25,16 @@ public interface GameSession {
 
     void playerReconnected(String playerId);
 
+    /** Answers "allow previews?" before a match starts. */
+    default void votePreviews(String playerId, boolean allow) {
+        throw new IllegalStateException("Previews aren't available in this game.");
+    }
+
+    /** Asks for a preview of the opponent's board. */
+    default void requestPreview(String playerId) {
+        throw new IllegalStateException("Previews aren't available in this game.");
+    }
+
     /** Everything a client needs to redraw the game after a reload. */
     Map<String, Object> stateFor(String playerId);
 

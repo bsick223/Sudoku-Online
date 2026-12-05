@@ -8,7 +8,7 @@ import time
 
 from playwright.sync_api import sync_playwright, expect
 
-BASE = "http://localhost:8080"
+BASE = os.environ.get("BASE", "http://localhost:8080")
 OUT, LOG = sys.argv[1], sys.argv[2]
 os.makedirs(OUT, exist_ok=True)
 SUFFIX = str(random.randint(1000, 9999))
@@ -47,6 +47,13 @@ def board_values(page):
 def wait_playing(page):
     expect(page.locator(".board")).to_be_visible(timeout=10000)
     page.wait_for_function("() => { const c = document.querySelector('.board-cover'); return !c || c.hidden; }", timeout=10000)
+
+
+def decline_previews(*pages):
+    """Answers the start-of-match "allow previews?" question for each player (see e2e_previews.py)."""
+    for page in pages:
+        expect(page.get_by_role("heading", name="allow previews?")).to_be_visible(timeout=10000)
+        page.get_by_role("button", name="no thanks").click()
 
 
 def shot(page, name):
@@ -115,6 +122,7 @@ with sync_playwright() as p:
         page.get_by_role("button", name="Casual").click()
         page.locator(".diff-card", has_text="medium").click()
         page.get_by_role("button", name="find match").click()
+    decline_previews(g, u)
     wait_playing(g)
     wait_playing(u)
     clues = sum(1 for v in board_values(u) if v)

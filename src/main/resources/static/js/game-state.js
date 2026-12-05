@@ -42,6 +42,8 @@ function newGame(message, mode) {
     score: { entries: 0, mistakes: 0, points: 0 },
     opponentScore: { entries: 0, mistakes: 0, points: 0 },
     filled: 0,                        // shared board: claimed cells
+    previews: newPreviews(message.previews),
+    preview: null,                    // the preview on screen: { cells, progress, until }
     status: 'countdown',              // countdown -> playing -> over
     countdownEnds: Date.now() + (message.countdownMs || 0),
     startedAt: null,
@@ -49,6 +51,23 @@ function newGame(message, mode) {
     result: null,
     history: [],
     future: [],
+  };
+}
+
+// Previews: before an individual-board match both players answer "allow previews?". If both agree,
+// each may see which cells the opponent has filled (never the numbers) a few times, briefly.
+function newPreviews(p) {
+  const offered = Boolean(p && p.offered);
+  return {
+    offered,
+    voting: offered,
+    voteEnds: offered ? Date.now() + (p.voteMs || 0) : null,
+    yourVote: null,
+    opponentVote: null,
+    enabled: false,
+    uses: p?.uses ?? 3,
+    usesLeft: 0,
+    durationMs: p?.durationMs ?? 5000,
   };
 }
 
@@ -84,6 +103,7 @@ onMessage('match.found', (m) => {
   state.queue = null;
   state.notesMode = false;
   state.game = newGame(m, m.mode);
+  if (state.game.previews.voting) state.game.countdownEnds = Infinity; // starts after both answer
   changed('found');
   emit('navigate', '#/game');
 });
@@ -120,11 +140,18 @@ onMessage('match.state', (m) => {
   game.opponentConnected = m.opponentConnected !== false;
   if (m.opponentProgress) game.opponentProgress = m.opponentProgress;
   if (m.owners) game.owners = [...m.owners].map(Number);
+  if (m.previews) {
+    const p = m.previews;
+    Object.assign(game.previews, {
+      offered: p.offered, voting: p.voting, voteEnds: p.voting ? Date.now() + (p.voteMsLeft || 0) : null,
+      yourVote: p.yourVote ?? null, enabled: p.enabled, uses: p.uses, usesLeft: p.usesLeft, durationMs: p.durationMs,
+    });
+  }
   if (m.wrongBy) game.by = [...m.wrongBy].map(Number);
   applyScores(game, m);
   if (m.status === 'waiting') {
     game.status = 'countdown';
-    game.countdownEnds = Date.now() + (m.countdownMs || 0);
+    game.countdownEnds = game.previews.voting ? Infinity : Date.now() + (m.countdownMs || 0);
   } else {
     game.status = 'playing';
     game.startedAt = Date.now() - (m.elapsedMs || 0);
@@ -215,6 +242,40 @@ onMessage('opponent.progress', (m) => {
   changed('opponent');
 });
 
+onMessage('previews.decided', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  Object.assign(game.previews, {
+    voting: false, enabled: m.enabled, usesLeft: m.uses, durationMs: m.durationMs,
+    yourVote: m.yourVote ?? null, opponentVote: m.opponentVote ?? null,
+  });
+  game.countdownEnds = Date.now() + (m.countdownMs || 0);
+  if (m.enabled) toast(`Previews are on: you can peek at ${game.opponent?.name || 'your opponent'}'s board ${m.uses} times.`, 'success');
+  else if (m.yourVote === true) toast(m.opponentVote === false ? 'Previews are off: your opponent said no.' : "Previews are off: your opponent didn't answer.");
+  changed('previews');
+});
+
+onMessage('preview.show', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  game.previews.usesLeft = m.usesLeft;
+  game.preview = { cells: m.cells, progress: m.progress, until: Date.now() + (m.durationMs || 5000) };
+  changed('preview');
+});
+
+onMessage('preview.used', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  toast(`${m.by} previewed your board (${m.usesLeft} left).`);
+});
+
+onMessage('preview.rejected', (m) => {
+  const game = state.game;
+  if (!game || game.id !== String(m.matchId)) return;
+  toast(m.reason, 'error');
+  changed('preview');
+});
+
 onMessage('opponent.status', (m) => {
   const game = state.game;
   if (!game || game.id !== String(m.matchId)) return;
@@ -288,6 +349,34 @@ export function forfeit() {
   const game = state.game;
   if (!game) return;
   send({ type: game.mode === 'practice' ? 'practice.leave' : 'forfeit' });
+}
+
+/** Answers "allow previews?" at the start of a match. */
+export function votePreviews(allow) {
+  const game = state.game;
+  if (!game || !game.previews.voting || game.previews.yourVote !== null) return;
+  if (!send({ type: 'previews.vote', allow })) {
+    toast('Connection lost. Try again in a moment.', 'error');
+    return;
+  }
+  game.previews.yourVote = allow;
+  changed('previews');
+}
+
+/** Peeks at the opponent's board (filled cells only) for a few seconds. */
+export function requestPreview() {
+  const game = state.game;
+  if (!game || game.status !== 'playing' || !game.previews.enabled || game.previews.usesLeft <= 0) return;
+  if (game.preview && game.preview.until > Date.now()) return; // one at a time
+  send({ type: 'preview' });
+}
+
+/** Clears a preview whose time is up; returns whether one was cleared. */
+export function expirePreview(now = Date.now()) {
+  const game = state.game;
+  if (!game || !game.preview || game.preview.until > now) return false;
+  game.preview = null;
+  return true;
 }
 
 export function dismissGame() {

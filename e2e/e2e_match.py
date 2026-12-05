@@ -101,6 +101,9 @@ with sync_playwright() as p:
     # --- match found -> countdown -> playing
     for page in (a, b):
         expect(page.locator(".board")).to_be_visible(timeout=10000)
+    # both answer the start-of-match "allow previews?" question (previews are tested in e2e_previews.py)
+    for page in (a, b):
+        page.get_by_role("button", name="no thanks").click()
     shot(a, "06-countdown")
     a.wait_for_function("() => !document.querySelector('.board-cover') || document.querySelector('.board-cover').hidden", timeout=10000)
 

@@ -34,10 +34,18 @@ public record SudokuProperties(
             @DefaultValue("300ms") Duration tickInterval) {
     }
 
+    /**
+     * Match timing. Before an individual-board match, both players are asked whether to allow
+     * previews ({@code previewVote} to answer; 0 turns the question and previews off). If both agree,
+     * each may look at the opponent's board {@code previewUses} times for {@code previewLength}.
+     */
     public record Match(
             @DefaultValue("3s") Duration countdown,
             @DefaultValue("30m") Duration timeLimit,
-            @DefaultValue("20s") Duration reconnectGrace) {
+            @DefaultValue("20s") Duration reconnectGrace,
+            @DefaultValue("10s") Duration previewVote,
+            @DefaultValue("3") int previewUses,
+            @DefaultValue("5s") Duration previewLength) {
     }
 
     public record Puzzles(

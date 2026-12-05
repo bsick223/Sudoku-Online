@@ -565,6 +565,27 @@ table.history td .tag { display: inline-block; margin-left: 6px; font-size: 12px
 .minimap rect.done { fill: #9092a7; }
 .minimap .grid { stroke: #111; stroke-width: 1.4; fill: none; }
 
+/* previews: a few seconds' look at which cells the opponent has filled */
+.preview-grid { width: 100%; max-width: 190px; outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+.preview-grid .bg { fill: #fff; }
+.preview-grid .filled { fill: #6d7090; }
+.preview-grid .wrong { fill: var(--danger); }
+.preview-grid .given { font-size: 7px; font-weight: 600; fill: #212121; font-family: Figtree, sans-serif; }
+.preview-grid .thin { stroke: #c4c5d0; stroke-width: 0.4; fill: none; }
+.preview-grid .grid { stroke: #111; stroke-width: 1.4; fill: none; }
+.preview-tag { font-size: 13px; font-weight: 700; color: var(--accent); }
+.opp-card .preview-btn { width: 100%; }
+.opp-card .preview-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+.vote-prompt { max-width: 420px; padding: 0 16px; }
+.vote-prompt h2 { margin: 0 0 6px; font-size: 26px; }
+.vote-prompt p { margin: 0 0 14px; font-size: 15px; line-height: 1.4; }
+.vote-prompt .actions { display: flex; gap: 10px; justify-content: center; }
+.vote-prompt .status { margin-top: 12px; font-size: 14px; opacity: 0.85; }
+.key-hint {
+  margin-left: 8px; min-width: 20px; padding: 1px 6px; border-radius: 6px; font: 700 12px/1.4 Figtree, sans-serif;
+  border: 1px solid currentColor; opacity: 0.7;
+}
+
 .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .tool {
   height: 58px; border-radius: 999px; border: 1.5px solid var(--chip); background: #fff; color: var(--ink);
