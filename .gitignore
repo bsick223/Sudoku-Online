@@ -16,3 +16,6 @@ Thumbs.db
 screenshots/
 .venv/
 __pycache__/
+
+# Browser unit-test dependencies
+node_modules/

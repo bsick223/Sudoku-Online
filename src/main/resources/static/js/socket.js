@@ -1,15 +1,22 @@
-// The live connection to the game server (WebSocket at /ws). Reconnects automatically with
-// backoff; a heartbeat keeps idle connections open. Incoming messages are dispatched by "type".
-
+// Connection lifecycle: closed -> connecting -> open -> reconnecting.
+// Replaced and unauthorized are terminal until an explicit reconnect/sign-in.
 import { emit } from './store.js';
+import { createMachine, connectionTransitions } from './state-machine.js';
 
+const lifecycle = createMachine('connection', 'closed', connectionTransitions);
 let socket = null;
-let wanted = false;
 let attempt = 0;
 let heartbeat = null;
 let reconnectTimer = null;
-let replaced = false;
 const handlers = new Map();
+
+function transition(event) {
+  if (!lifecycle.send(event)) return false;
+  emit('socket.status', lifecycle.state);
+  return true;
+}
+
+export function connectionState() { return lifecycle.state; }
 
 export function onMessage(type, handler) {
   if (!handlers.has(type)) handlers.set(type, new Set());
@@ -18,25 +25,22 @@ export function onMessage(type, handler) {
 }
 
 export function connect() {
-  wanted = true;
-  replaced = false;
+  if (!transition('connect')) return;
+  attempt = 0;
   open();
 }
 
 export function disconnect() {
-  wanted = false;
   clearTimeout(reconnectTimer);
   clearInterval(heartbeat);
-  if (socket) {
-    socket.onclose = null;
-    socket.close(1000, 'Signed out');
-  }
-  socket = null;
-  emit('socket.status', 'closed');
+  const previous = socket;
+  socket = null; // invalidate every callback from the old identity before closing it
+  previous?.close(1000, 'Signed out');
+  transition('disconnect');
 }
 
 export function isOpen() {
-  return socket?.readyState === WebSocket.OPEN;
+  return lifecycle.state === 'open' && socket?.readyState === WebSocket.OPEN;
 }
 
 /** Sends a message; returns false if the connection is down (the caller can tell the player). */
@@ -46,58 +50,67 @@ export function send(message) {
   return true;
 }
 
+function retry() {
+  if (!transition('retry')) return;
+  attempt += 1;
+  const delay = Math.min(8000, 400 * 2 ** Math.min(attempt, 5)) + Math.random() * 300;
+  reconnectTimer = setTimeout(open, delay);
+}
+
 function open() {
+  if (!['connecting', 'reconnecting'].includes(lifecycle.state)) return;
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
   clearTimeout(reconnectTimer);
   const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
-  emit('socket.status', attempt === 0 ? 'connecting' : 'reconnecting');
-  const ws = new WebSocket(url);
+  let ws;
+  try { ws = new WebSocket(url); } catch { retry(); return; }
   socket = ws;
   ws.onopen = () => {
+    if (socket !== ws) return;
     attempt = 0;
-    emit('socket.status', 'open');
+    if (!transition('opened')) return;
     clearInterval(heartbeat);
     heartbeat = setInterval(() => send({ type: 'ping' }), 20000);
   };
   ws.onmessage = (event) => {
+    if (socket !== ws || lifecycle.state !== 'open') return;
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
-    if (message.type === 'session.replaced') replaced = true;
-    for (const handler of [...(handlers.get(message.type) || [])]) {
-      try { handler(message); } catch (error) { console.error(error); }
+    if (!message || typeof message.type !== 'string') return;
+    if (message.type === 'session.replaced') {
+      clearInterval(heartbeat);
+      transition('replaced');
     }
-    for (const handler of [...(handlers.get('*') || [])]) {
+    for (const handler of [...(handlers.get(message.type) || []), ...(handlers.get('*') || [])]) {
       try { handler(message); } catch (error) { console.error(error); }
     }
   };
   ws.onclose = (event) => {
-    clearInterval(heartbeat);
     if (socket !== ws) return;
+    clearInterval(heartbeat);
     socket = null;
-    if (!wanted || replaced) {
-      emit('socket.status', replaced ? 'replaced' : 'closed');
+    if (lifecycle.state === 'replaced') return;
+    if (event.code === 1008) {
+      transition('unauthorized');
       return;
     }
-    if (event.code === 1008) { // policy violation: no longer signed in
-      emit('socket.status', 'unauthorized');
-      return;
-    }
-    emit('socket.status', 'reconnecting');
-    attempt += 1;
-    const delay = Math.min(8000, 400 * 2 ** Math.min(attempt, 5)) + Math.random() * 300;
-    reconnectTimer = setTimeout(open, delay);
+    retry();
   };
 }
 
-/** Reconnect right away (e.g. after "use Sudoku Online here" or the tab becoming visible). */
+/** Explicitly takes over a replaced session, or retries an interrupted connection now. */
 export function reconnectNow() {
-  replaced = false;
-  if (wanted && !isOpen()) {
+  if (lifecycle.state === 'replaced') {
+    const previous = socket;
+    socket = null;
+    previous?.close(1000, 'Reconnecting');
+    connect();
+  } else if (lifecycle.state === 'reconnecting') {
     attempt = 0;
     open();
   }
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && wanted && !isOpen() && !replaced) reconnectNow();
+  if (document.visibilityState === 'visible' && lifecycle.state === 'reconnecting') reconnectNow();
 });

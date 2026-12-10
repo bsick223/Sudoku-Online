@@ -1,0 +1,11 @@
+{
+  "name": "sudoku-online-client-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/client"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}

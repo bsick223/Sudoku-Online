@@ -41,8 +41,10 @@ public class SudokuGame implements Runnable {
     private final Listener listener;
     private final BlockingQueue<Move> inbox = new LinkedBlockingQueue<>(MAX_PENDING_MOVES);
 
-    private volatile boolean running = true;
-    private volatile boolean solved;
+    private final WorkerLifecycle lifecycle = new WorkerLifecycle();
+    public enum PuzzleStatus { EDITING, SOLVED }
+
+    private volatile PuzzleStatus puzzleStatus = PuzzleStatus.EDITING;
     private volatile int mistakes;
     private volatile String boardSnapshot;
     private volatile BoardProgress progress;
@@ -65,25 +67,26 @@ public class SudokuGame implements Runnable {
      * the player is sending moves faster than they can be processed.
      */
     public boolean submitMove(int row, int col, int value) {
-        return running && inbox.offer(new Move(row, col, value, false));
+        return lifecycle.acceptsWork() && inbox.offer(new Move(row, col, value, false));
     }
 
     /** Queues an erase from a network thread. */
     public boolean submitErase(int row, int col) {
-        return running && inbox.offer(new Move(row, col, 0, true));
+        return lifecycle.acceptsWork() && inbox.offer(new Move(row, col, 0, true));
     }
 
     /** Stops the game thread after any move it is currently applying. */
     public void stop() {
-        running = false;
+        lifecycle.stop();
         inbox.clear();
         inbox.offer(STOP);
     }
 
     @Override
     public void run() {
+        if (!lifecycle.start()) return;
         try {
-            while (running) {
+            while (lifecycle.acceptsWork()) {
                 Move move = inbox.take();
                 if (move == STOP) {
                     break;
@@ -92,6 +95,8 @@ public class SudokuGame implements Runnable {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            stop();
         }
     }
 
@@ -142,7 +147,7 @@ public class SudokuGame implements Runnable {
     }
 
     private MoveResult apply(int row, int col, int value) {
-        if (solved) {
+        if (isSolved()) {
             throw new IllegalStateException("This puzzle is already solved.");
         }
         Cell cell = currBoard.getCell(row, col);
@@ -157,9 +162,9 @@ public class SudokuGame implements Runnable {
         }
         progress = BoardProgress.of(currBoard, myPuzzle);
         boardSnapshot = currBoard.toCompactString();
-        solved = checkCompletion();
+        if (checkCompletion()) puzzleStatus = PuzzleStatus.SOLVED;
         return new MoveResult(row, col, value, previous, correct, conflict,
-                progress.correctCells(), progress.cellsToFill(), mistakes, solved);
+                progress.correctCells(), progress.cellsToFill(), mistakes, isSolved());
     }
 
     /** The puzzle is complete when every cell matches the solved board. */
@@ -188,7 +193,7 @@ public class SudokuGame implements Runnable {
     }
 
     public boolean isSolved() {
-        return solved;
+        return puzzleStatus == PuzzleStatus.SOLVED;
     }
 
     public int getMistakes() {
@@ -206,6 +211,6 @@ public class SudokuGame implements Runnable {
     }
 
     public boolean isRunning() {
-        return running;
+        return lifecycle.acceptsWork();
     }
 }

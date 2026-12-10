@@ -52,8 +52,26 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
     private final Clock clock;
     private final BlockingQueue<Event> events = new LinkedBlockingQueue<>();
 
-    private volatile boolean accepting;
-    private volatile boolean over;
+    /** The session thread owns transitions; readers observe one coherent lifecycle value. */
+    public enum Status {
+        CREATED, PLAYING, FINISHING, SOLVED, LEFT, ABANDONED, STOPPED;
+
+        public boolean isTerminal() {
+            return this == SOLVED || this == LEFT || this == ABANDONED || this == STOPPED;
+        }
+
+        public boolean canTransitionTo(Status next) {
+            return switch (this) {
+                case CREATED -> next == PLAYING || next == STOPPED;
+                case PLAYING -> next == FINISHING || next == LEFT || next == ABANDONED || next == STOPPED;
+                case FINISHING -> next == SOLVED || next == STOPPED;
+                default -> false;
+            };
+        }
+    }
+
+    private volatile Status status = Status.CREATED;
+    private volatile Msg resultMessage;
     private volatile long startTime;
     private volatile Runnable onClose = () -> { };
 
@@ -76,11 +94,10 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
 
     @Override
     public void run() {
+        if (!begin()) return;
         Thread.currentThread().setName("practice-" + sessionId);
         Long disconnectedAt = null;
         try {
-            startTime = clock.millis();
-            accepting = true;
             threads.execute(() -> {
                 Thread.currentThread().setName("game-" + sessionId);
                 game.run();
@@ -96,10 +113,12 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
                 Event event = events.poll(TICK_MILLIS, TimeUnit.MILLISECONDS);
                 long now = clock.millis();
                 if (event instanceof Solved solved) {
-                    accepting = false;
+                    transitionTo(Status.FINISHING);
                     finish(solved.at() - startTime);
+                    transitionTo(Status.SOLVED);
                     break;
                 } else if (event instanceof Leave) {
+                    transitionTo(Status.LEFT);
                     notifier.send(player.getPlayerID(), Msg.of("practice.left").with("sessionId", sessionId));
                     break;
                 } else if (event instanceof Disconnected) {
@@ -111,17 +130,35 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
                     notifier.send(player.getPlayerID(), stateFor(player.getPlayerID()));
                 }
                 if (disconnectedAt != null && now - disconnectedAt >= timings.reconnectGraceMillis()) {
+                    transitionTo(Status.ABANDONED);
                     break; // the player left; nothing to save for an unsolved practice puzzle
                 }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            accepting = false;
-            over = true;
+            if (!status.isTerminal()) transitionTo(Status.STOPPED);
             game.stop();
             onClose.run();
         }
+    }
+
+    private synchronized boolean begin() {
+        if (status != Status.CREATED) return false;
+        startTime = clock.millis();
+        transitionTo(Status.PLAYING);
+        return true;
+    }
+
+    private void transitionTo(Status next) {
+        if (!status.canTransitionTo(next)) {
+            throw new IllegalStateException("Invalid practice transition: " + status + " -> " + next);
+        }
+        status = next;
+    }
+
+    public Status getStatus() {
+        return status;
     }
 
     private void finish(long durationMillis) {
@@ -141,12 +178,13 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
                     .with("level", outcome.level())
                     .with("achievements", outcome.achievements());
         }
+        resultMessage = message;
         notifier.send(player.getPlayerID(), message);
     }
 
     @Override
     public boolean isAcceptingMoves() {
-        return accepting;
+        return status == Status.PLAYING;
     }
 
     @Override
@@ -189,8 +227,8 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
         if (!player.getPlayerID().equals(playerId)) {
             return false;
         }
-        if (!accepting || !(erase ? game.submitErase(row, col) : game.submitMove(row, col, value))) {
-            onMoveRejected(game, row, col, accepting ? "Too many moves at once. Slow down a little."
+        if (!isAcceptingMoves() || !(erase ? game.submitErase(row, col) : game.submitMove(row, col, value))) {
+            onMoveRejected(game, row, col, isAcceptingMoves() ? "Too many moves at once. Slow down a little."
                     : "This puzzle is finished.");
             return false;
         }
@@ -232,7 +270,9 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
                 .with("matchId", sessionId)
                 .with("mode", GameMode.PRACTICE.id())
                 .with("difficulty", puzzle.getDifficulty().id())
-                .with("status", over ? "completed" : "in_progress")
+                .with("status", status.isTerminal() ? "completed" : "in_progress")
+                .with("outcomeFinal", resultMessage != null)
+                .with("outcome", resultMessage)
                 .with("puzzle", puzzle.givensString())
                 .with("board", board)
                 .with("incorrect", incorrect)
@@ -246,7 +286,7 @@ public class PracticeSession implements Runnable, GameSession, SudokuGame.Listen
 
     @Override
     public boolean isOver() {
-        return over;
+        return status.isTerminal();
     }
 
     @Override

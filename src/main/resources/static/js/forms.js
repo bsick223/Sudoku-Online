@@ -1,6 +1,7 @@
 // Form building blocks shared by the sign-in and profile screens.
 import { h } from './dom.js';
 import { icon } from './icons.js';
+import { createMachine } from './state-machine.js';
 
 let fieldCounter = 0;
 
@@ -57,17 +58,38 @@ export function alertBox(kind = 'error') {
   };
 }
 
-/** Disables a submit button while a request runs, restoring its label afterwards. */
-export async function busy(button, busyLabel, task) {
+const submissions = new WeakMap();
+
+/** One in-flight submission per button; repeated submits share the same request. */
+export function busy(button, busyLabel, task) {
+  const previous = submissions.get(button);
+  if (previous?.lifecycle.state === 'submitting') return previous.promise;
+  const lifecycle = createMachine('submission', 'idle', {
+    idle: { submit: 'submitting' },
+    submitting: { succeed: 'succeeded', fail: 'failed' },
+    succeeded: {}, failed: {},
+  });
+  lifecycle.send('submit');
   const label = button.textContent;
+  const disabled = button.disabled;
   button.disabled = true;
   button.textContent = busyLabel;
-  try {
-    return await task();
-  } finally {
-    button.disabled = false;
+  button.dataset.state = lifecycle.state;
+  button.setAttribute('aria-busy', 'true');
+  const promise = Promise.resolve().then(task).then((result) => {
+    lifecycle.send('succeed');
+    return result;
+  }, (error) => {
+    lifecycle.send('fail');
+    throw error;
+  }).finally(() => {
+    button.disabled = disabled;
     button.textContent = label;
-  }
+    button.dataset.state = lifecycle.state;
+    button.removeAttribute('aria-busy');
+  });
+  submissions.set(button, { lifecycle, promise });
+  return promise;
 }
 
 /** Length in characters as the server counts them (code points, not UTF-16 units). */

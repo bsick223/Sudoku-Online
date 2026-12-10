@@ -4,7 +4,7 @@ import { h, mount, toast, closeModal, openModal } from './dom.js';
 import { icon, avatar } from './icons.js';
 import { store, on, emit, cache, applyPrefs, isGuest, isSignedIn, currentUser } from './store.js';
 import { connect, disconnect } from './socket.js';
-import { state as gameState } from './game-state.js';
+import { state as gameState, resetGameState } from './game-state.js';
 import { loginView, registerView, forgotView, sentView, resetView } from './views/auth.js';
 import { playView } from './views/play.js';
 import { gameView } from './views/game.js';
@@ -97,8 +97,7 @@ function startSession(session, reconnect = true) {
     applyPrefs(null);
     cache.clearPrefs(); // never show one player's cached settings to the next
   }
-  gameState.queue = null;
-  gameState.game = null;
+  resetGameState();
   if (session.authenticated) {
     if (reconnect) disconnect();
     connect();
@@ -131,8 +130,10 @@ async function logout() {
 }
 
 async function refreshSession() {
+  const previous = store.session;
   try {
     const session = await api.get('/api/session');
+    if (store.session !== previous) return;
     if (!session.authenticated && isSignedIn()) {
       startSession(session, false);
       toast('Your session ended. Please log in again.', 'error');

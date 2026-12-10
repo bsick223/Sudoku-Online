@@ -14,7 +14,28 @@ The automated suite implements the team's **Testing Plan**. Each JUnit test's di
 - **Separate test database:** integration tests run the whole application against an in-memory H2 database in MySQL compatibility mode. It is created fresh and emptied before every test, so tests never touch the real MySQL data and need no MySQL server.
 - **Regression:** the suite runs on every `mvnw test` and `mvnw package`. When a defect is found, it is reproduced as a test before it is fixed.
 
-**Latest result:** 157 tests, 0 failures, 0 errors (about 1 minute). The suite was also run three times in a row to check that the concurrency tests are stable.
+**Latest result:** 163 server tests and 25 client tests, 0 failures or errors. The five browser scenarios also pass with bundled Chromium (see `e2e/README.md`).
+
+## Client lifecycle regression tests
+
+The front end still uses plain ES modules with no build step. Node and jsdom are needed only for
+the browser unit tests:
+
+```sh
+npm ci
+npm test
+```
+
+These checks cover transition legality, terminal game states, stale sockets/replies, reconnect and
+session takeover, exclusive queue/practice requests, preview request ownership, profile save
+identity, appearance drafts, leaderboard request ordering/pagination, duplicate form submissions,
+result confirmation/focus cleanup, and Tab/Shift+Tab through all 81 cells. See
+[the state-machine inventory](docs/STATE_MACHINES.md) for ownership and invariants.
+
+`WorkerLifecycleTest` and `LifecycleTest` add server checks for one-shot board workers, stopping
+before startup, terminal match/practice states, failed match startup, and accepting no moves while
+practice results are being recorded. The original game, persistence, security and concurrency
+suites continue to run unchanged.
 
 ## Test types
 

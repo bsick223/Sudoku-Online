@@ -24,7 +24,8 @@ export function modeLabel(mode) {
 export function playView(root) {
   const guest = isGuest();
   const saved = cache.lobby();
-  let mode = guest && saved.mode === 'ranked' ? 'casual' : saved.mode;
+  const savedMode = MODES.some((m) => m.id === saved.mode) ? saved.mode : 'ranked';
+  let mode = guest && savedMode === 'ranked' ? 'casual' : savedMode;
   let difficulty = DIFFICULTIES.includes(saved.difficulty) ? saved.difficulty : 'easy';
   let boardStyle = saved.board === 'shared' ? 'shared' : 'individual';
 
@@ -34,13 +35,16 @@ export function playView(root) {
       type: 'button', 'aria-pressed': 'false', disabled: locked,
       title: locked ? 'Create an account to play ranked matches' : null,
     }, locked ? icon('lock') : null, m.label);
-    button.addEventListener('click', () => { mode = m.id; persist(); render(); });
+    button.addEventListener('click', () => {
+      if (state.queue || state.request !== 'idle') return;
+      mode = m.id; persist(); render();
+    });
     return { mode: m.id, button };
   });
   const boardButtons = BOARDS.map((b) => {
     const button = h('button', { type: 'button', 'aria-pressed': 'false' }, b.label);
     button.addEventListener('click', () => {
-      if (state.queue) return; // can't switch while searching
+      if (state.queue || state.request !== 'idle') return; // can't switch while searching
       boardStyle = b.id; persist(); render();
     });
     return { board: b.id, button };
@@ -55,7 +59,7 @@ export function playView(root) {
       difficultyIcon(d), d,
       info ? h('span', { class: 'clues' }, `${info.minClues}–${info.maxClues} clues`) : null);
     button.addEventListener('click', () => {
-      if (state.queue) return; // can't switch while searching
+      if (state.queue || state.request !== 'idle') return; // can't switch while searching
       difficulty = d; persist(); render();
     });
     return { difficulty: d, button };
@@ -71,6 +75,7 @@ export function playView(root) {
 
   function render() {
     for (const { mode: id, button } of modeButtons) {
+      button.disabled = (guest && id === 'ranked') || Boolean(state.queue) || state.request !== 'idle';
       button.classList.toggle('on', id === mode);
       button.setAttribute('aria-pressed', String(id === mode));
     }
@@ -80,14 +85,14 @@ export function playView(root) {
       const on = searching ? (searching.mode === 'shared') === (id === 'shared') : id === boardStyle;
       button.classList.toggle('on', on);
       button.setAttribute('aria-pressed', String(on));
-      button.disabled = Boolean(searching) && !on;
+      button.disabled = (Boolean(searching) || state.request !== 'idle') && !on;
     }
     blurb.textContent = mode === 'ranked' ? BOARDS.find((b) => b.id === boardStyle).blurb : MODES.find((m) => m.id === mode).blurb;
     for (const { difficulty: d, button } of cards) {
       const on = searching ? searching.difficulty === d : d === difficulty;
       button.classList.toggle('on', on);
       button.setAttribute('aria-pressed', String(on));
-      button.disabled = Boolean(searching) && !on;
+      button.disabled = (Boolean(searching) || state.request !== 'idle') && !on;
     }
     renderAction();
     renderSummary();
@@ -102,6 +107,11 @@ export function playView(root) {
 
   function renderAction() {
     const searching = state.queue;
+    if (state.request !== 'idle') {
+      const label = { joining: 'joining queue…', starting_practice: 'starting puzzle…', leaving: 'leaving queue…' }[state.request];
+      mount(action, h('button', { class: 'btn lav', type: 'button', disabled: true, 'aria-live': 'polite' }, label));
+      return;
+    }
     if (searching) {
       const waited = h('span', { class: 'search-meta' }, h('span', { class: 'pulse' }),
         `${modeLabel(searching.mode)} · ${searching.difficulty} · `, h('span', { 'data-wait': 'true' }, formatClock(Date.now() - searching.since)));

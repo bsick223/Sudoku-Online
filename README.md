@@ -16,7 +16,8 @@ A browser-based competitive Sudoku game. Two players get the same puzzle and rac
 | Build | Maven 3.9.11 through the included Maven Wrapper (`mvnw` / `mvnw.cmd`) |
 
 - **Run it:** see [DEPLOYMENT.md](DEPLOYMENT.md) (short version below).
-- **Tests:** see [TESTING.md](TESTING.md). 157 automated tests, all passing.
+- **Tests:** see [TESTING.md](TESTING.md) for server, client-state and browser regression suites.
+- **State machines:** [lifecycle inventory and transition ownership](docs/STATE_MACHINES.md).
 
 ---
 
@@ -204,5 +205,6 @@ sudoku-online/
 │  ├─ application.properties            configuration
 │  ├─ schema.sql                        database schema (idempotent)
 │  └─ static/                           front end: index.html, css/, js/, fonts/ (Figtree, OFL)
-└─ src/test/java/edu/usc/sudoku/        157 JUnit tests named after Testing Plan IDs
+├─ src/test/java/edu/usc/sudoku/        Java gameplay, integration and lifecycle tests
+└─ tests/client/                       Browser state and interaction regression tests
 ```

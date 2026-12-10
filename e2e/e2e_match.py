@@ -61,7 +61,7 @@ def register(page, username, email):
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="chrome", headless=True)
+    browser = p.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL", "chrome"), headless=True)
     ctx_a = browser.new_context(viewport={"width": 1440, "height": 1000})
     ctx_b = browser.new_context(viewport={"width": 1440, "height": 1000})
     a, b = ctx_a.new_page(), ctx_b.new_page()

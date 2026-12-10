@@ -110,7 +110,7 @@ export function gameView(root) {
     renderMeta();
     renderOpponent();
     leave.textContent = game.status === 'over' ? 'back to lobby' : game.mode === 'practice' ? 'leave puzzle' : 'forfeit match';
-    if (game.status === 'over' && shownResultFor !== game.id) {
+    if (game.status === 'over' && game.resultDelivery.state === 'final' && shownResultFor !== game.id) {
       shownResultFor = game.id;
       setTimeout(showResult, 450);
     }
@@ -187,7 +187,7 @@ export function gameView(root) {
     if (!p.enabled) return h('div', { class: 'sub' }, 'previews off');
     const button = h('button', {
       class: 'btn small secondary preview-btn', type: 'button',
-      disabled: game.status !== 'playing' || p.usesLeft <= 0,
+      disabled: game.status !== 'playing' || p.usesLeft <= 0 || game.peek.state === 'requesting',
       title: `See which cells ${game.opponent?.name || 'your opponent'} has filled for ${Math.round(p.durationMs / 1000)} seconds`,
     }, icon('eye'), ` preview (${p.usesLeft} left)`);
     button.addEventListener('click', () => requestPreview());

@@ -7,10 +7,19 @@
 // until either player types over it or its author erases it.
 
 import { onMessage, send } from './socket.js';
-import { emit } from './store.js';
+import { emit, on } from './store.js';
+import { createMachine, gameTransitions, previewTransitions, previewDisplayTransitions } from './state-machine.js';
 import { toast } from './dom.js';
 
+const intent = createMachine('game request', 'idle', {
+  idle: { join: 'joining', practice: 'starting_practice', leave: 'leaving', reset: 'idle' },
+  joining: { settle: 'idle', reset: 'idle', leave: 'leaving' },
+  starting_practice: { settle: 'idle', reset: 'idle' },
+  leaving: { settle: 'idle', reset: 'idle' },
+});
+
 export const state = {
+  get request() { return intent.state; },
   queue: null,     // { mode, difficulty, since, rating }
   game: null,      // see newGame()
   notesMode: false,
@@ -18,6 +27,7 @@ export const state = {
 
 function newGame(message, mode) {
   const givens = [...message.puzzle].map(Number);
+  const lifecycle = createMachine('game', 'countdown', gameTransitions);
   return {
     id: String(message.matchId ?? message.sessionId),
     mode,
@@ -43,11 +53,18 @@ function newGame(message, mode) {
     opponentScore: { entries: 0, mistakes: 0, points: 0 },
     filled: 0,                        // shared board: claimed cells
     previews: newPreviews(message.previews),
+    peek: createMachine('preview display', 'hidden', previewDisplayTransitions),
     preview: null,                    // the preview on screen: { cells, progress, until }
-    status: 'countdown',              // countdown -> playing -> over
+    lifecycle,
+    get status() { return lifecycle.state; },
     countdownEnds: Date.now() + (message.countdownMs || 0),
     startedAt: null,
     timeLimitMs: message.timeLimitMs || null,
+    resultDelivery: createMachine('result delivery', 'pending', {
+      pending: { snapshot: 'provisional', final: 'final' },
+      provisional: { final: 'final' },
+      final: {},
+    }),
     result: null,
     history: [],
     future: [],
@@ -57,16 +74,19 @@ function newGame(message, mode) {
 // Previews: before an individual-board match both players answer "allow previews?". If both agree,
 // each may see which cells the opponent has filled (never the numbers) a few times, briefly.
 function newPreviews(p) {
-  const offered = Boolean(p && p.offered);
+  const offered = Boolean(p?.offered);
+  const initial = !offered ? 'unavailable' : p.voting === false ? (p.enabled ? 'enabled' : 'disabled') : 'voting';
+  const lifecycle = createMachine('previews', initial, previewTransitions);
   return {
-    offered,
-    voting: offered,
-    voteEnds: offered ? Date.now() + (p.voteMs || 0) : null,
-    yourVote: null,
-    opponentVote: null,
-    enabled: false,
+    lifecycle,
+    get offered() { return lifecycle.state !== 'unavailable'; },
+    get voting() { return lifecycle.state === 'voting'; },
+    get enabled() { return lifecycle.state === 'enabled'; },
+    voteEnds: initial === 'voting' ? Date.now() + (p.voteMsLeft ?? p.voteMs ?? 0) : null,
+    yourVote: p?.yourVote ?? null,
+    opponentVote: p?.opponentVote ?? null,
     uses: p?.uses ?? 3,
-    usesLeft: 0,
+    usesLeft: p?.usesLeft ?? 0,
     durationMs: p?.durationMs ?? 5000,
   };
 }
@@ -76,6 +96,7 @@ const changed = (what) => emit('game.changed', what);
 // ------------------------------------------------------------------ server messages
 
 onMessage('welcome', (m) => {
+  intent.send('settle');
   state.queue = m.queue ? { mode: m.queue.mode, difficulty: m.queue.difficulty, since: Date.now() - (m.queue.waitedMs || 0) } : null;
   if (!m.inGame && state.game && state.game.status !== 'over') {
     state.game = null; // the game ended while we were away
@@ -84,22 +105,27 @@ onMessage('welcome', (m) => {
 });
 
 onMessage('queue.joined', (m) => {
+  if (state.game && state.game.status !== 'over') return;
+  intent.send('settle');
   state.queue = { mode: m.mode, difficulty: m.difficulty, since: Date.now() - (m.waitedMs || 0), rating: m.rating };
   changed('queue');
 });
 
 onMessage('queue.left', () => {
+  intent.send('settle');
   state.queue = null;
   changed('queue');
 });
 
 onMessage('queue.error', (m) => {
+  intent.send('settle');
   state.queue = null;
   toast(m.message, 'error');
   changed('queue');
 });
 
 onMessage('match.found', (m) => {
+  intent.send('settle');
   state.queue = null;
   state.notesMode = false;
   state.game = newGame(m, m.mode);
@@ -110,17 +136,18 @@ onMessage('match.found', (m) => {
 
 onMessage('match.started', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
-  game.status = 'playing';
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
+  if (!game.lifecycle.send('start')) return;
   game.startedAt = Date.now() - (m.elapsedMs || 0);
   changed('started');
 });
 
 onMessage('practice.started', (m) => {
+  intent.send('settle');
   state.queue = null;
   state.notesMode = false;
   const game = newGame(m, 'practice');
-  game.status = 'playing';
+  game.lifecycle.send('start');
   game.startedAt = Date.now();
   state.game = game;
   changed('found');
@@ -130,6 +157,9 @@ onMessage('practice.started', (m) => {
 onMessage('match.state', (m) => {
   // Full state after a reload or reconnect.
   const previous = state.game && state.game.id === String(m.matchId) ? state.game : null;
+  if (previous?.status === 'over') return; // delayed snapshots cannot revive a finished game
+  intent.send('settle');
+  state.queue = null;
   const game = newGame(m, m.mode);
   const board = [...m.board].map(Number);
   game.board = board.slice();
@@ -143,17 +173,20 @@ onMessage('match.state', (m) => {
   if (m.previews) {
     const p = m.previews;
     Object.assign(game.previews, {
-      offered: p.offered, voting: p.voting, voteEnds: p.voting ? Date.now() + (p.voteMsLeft || 0) : null,
-      yourVote: p.yourVote ?? null, enabled: p.enabled, uses: p.uses, usesLeft: p.usesLeft, durationMs: p.durationMs,
+      yourVote: p.yourVote ?? null, uses: p.uses, usesLeft: p.usesLeft, durationMs: p.durationMs,
     });
   }
   if (m.wrongBy) game.by = [...m.wrongBy].map(Number);
   applyScores(game, m);
   if (m.status === 'waiting') {
-    game.status = 'countdown';
     game.countdownEnds = game.previews.voting ? Infinity : Date.now() + (m.countdownMs || 0);
+  } else if (['completed', 'abandoned', 'cancelled'].includes(m.status)) {
+    game.lifecycle.send('finish');
+    game.resultDelivery.send(m.outcomeFinal ? 'final' : 'snapshot');
+    game.result = previous?.result || m.outcome || (m.status === 'cancelled' ? { result: 'no_contest' } : {});
+    game.endedAt = Date.now();
   } else {
-    game.status = 'playing';
+    game.lifecycle.send('start');
     game.startedAt = Date.now() - (m.elapsedMs || 0);
   }
   if (previous) {
@@ -168,7 +201,7 @@ onMessage('match.state', (m) => {
 
 onMessage('move.result', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
   const index = m.row * 9 + m.col;
   game.confirmed[index] = m.value;
   // Apply the reply only if it answers the newest value sent for this cell; if the player has
@@ -195,7 +228,7 @@ onMessage('move.result', (m) => {
 // Shared board: the opponent claimed a cell, made a wrong entry, or erased their wrong entry.
 onMessage('board.update', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
   applyScores(game, m);
   const index = m.row * 9 + m.col;
   game.board[index] = m.value;
@@ -225,7 +258,7 @@ function applyScores(game, m) {
 
 onMessage('move.rejected', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
   if (m.row >= 0 && m.row < 9 && m.col >= 0 && m.col < 9) {
     const index = m.row * 9 + m.col;
     game.board[index] = game.confirmed[index];
@@ -237,16 +270,17 @@ onMessage('move.rejected', (m) => {
 
 onMessage('opponent.progress', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
   game.opponentProgress = m.progress;
   changed('opponent');
 });
 
 onMessage('previews.decided', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
+  if (!game.previews.lifecycle.send(m.enabled ? 'allow' : 'deny')) return;
   Object.assign(game.previews, {
-    voting: false, enabled: m.enabled, usesLeft: m.uses, durationMs: m.durationMs,
+    usesLeft: m.uses, durationMs: m.durationMs,
     yourVote: m.yourVote ?? null, opponentVote: m.opponentVote ?? null,
   });
   game.countdownEnds = Date.now() + (m.countdownMs || 0);
@@ -257,7 +291,8 @@ onMessage('previews.decided', (m) => {
 
 onMessage('preview.show', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
+  if (!game.peek.send('show')) return;
   game.previews.usesLeft = m.usesLeft;
   game.preview = { cells: m.cells, progress: m.progress, until: Date.now() + (m.durationMs || 5000) };
   changed('preview');
@@ -265,20 +300,21 @@ onMessage('preview.show', (m) => {
 
 onMessage('preview.used', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
   toast(`${m.by} previewed your board (${m.usesLeft} left).`);
 });
 
 onMessage('preview.rejected', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
+  game.peek.send('reject');
   toast(m.reason, 'error');
   changed('preview');
 });
 
 onMessage('opponent.status', (m) => {
   const game = state.game;
-  if (!game || game.id !== String(m.matchId)) return;
+  if (!game || game.id !== String(m.matchId) || game.status === 'over') return;
   game.opponentConnected = m.connected;
   game.opponentGraceUntil = m.connected ? null : Date.now() + (m.graceMs || 0);
   changed('opponent');
@@ -287,7 +323,9 @@ onMessage('opponent.status', (m) => {
 onMessage('match.over', (m) => finish(m));
 onMessage('practice.over', (m) => finish(m));
 
-onMessage('practice.left', () => {
+onMessage('practice.left', (m) => {
+  if (state.game && state.game.id !== String(m.sessionId)) return;
+  intent.send('settle');
   state.game = null;
   changed('left');
 });
@@ -302,6 +340,8 @@ onMessage('no.game', () => {
 onMessage('leaderboard.updated', (m) => emit('leaderboard.updated', m.difficulty));
 
 onMessage('error', (m) => {
+  intent.send('settle');
+  changed('request');
   toast(m.message, 'error');
   emit('server.error', m);
 });
@@ -309,7 +349,12 @@ onMessage('error', (m) => {
 function finish(message) {
   const game = state.game;
   if (!game || game.id !== String(message.matchId ?? message.sessionId)) return;
-  game.status = 'over';
+  if (!game.resultDelivery.send('final')) return;
+  game.lifecycle.send('finish');
+  game.previews.lifecycle.send('end');
+  game.peek.send('end');
+  game.preview = null;
+  intent.send('settle');
   game.result = message;
   game.endedAt = Date.now();
   if (message.opponentProgress) game.opponentProgress = message.opponentProgress;
@@ -322,27 +367,36 @@ function finish(message) {
 
 /** Joins matchmaking; board is 'individual' or 'shared' for ranked matches. */
 export function joinQueue(mode, difficulty, board) {
+  if ((state.game && state.game.status !== 'over') || state.queue || !intent.send('join')) return false;
   if (mode === 'shared') {
     mode = 'ranked';
     board = 'shared';
   }
   if (!send({ type: 'queue.join', mode, difficulty, ...(board ? { board } : {}) })) {
+    intent.send('settle');
     toast('Not connected to the game server yet. Try again in a moment.', 'error');
     return false;
   }
+  changed('request');
   return true;
 }
 
 export function leaveQueue() {
-  send({ type: 'queue.leave' });
+  if (!intent.send('leave')) return;
+  if (!send({ type: 'queue.leave' })) intent.send('settle');
   state.queue = null;
   changed('queue');
 }
 
 export function startPractice(difficulty) {
+  if ((state.game && state.game.status !== 'over') || state.queue || !intent.send('practice')) return false;
   if (!send({ type: 'practice.start', difficulty })) {
+    intent.send('settle');
     toast('Not connected to the game server yet. Try again in a moment.', 'error');
+    return false;
   }
+  changed('request');
+  return true;
 }
 
 export function forfeit() {
@@ -367,17 +421,33 @@ export function votePreviews(allow) {
 export function requestPreview() {
   const game = state.game;
   if (!game || game.status !== 'playing' || !game.previews.enabled || game.previews.usesLeft <= 0) return;
-  if (game.preview && game.preview.until > Date.now()) return; // one at a time
-  send({ type: 'preview' });
+  if (!game.peek.send('request')) return;
+  if (!send({ type: 'preview' })) game.peek.send('reject');
+  changed('preview');
 }
 
 /** Clears a preview whose time is up; returns whether one was cleared. */
 export function expirePreview(now = Date.now()) {
   const game = state.game;
   if (!game || !game.preview || game.preview.until > now) return false;
+  game.peek.send('expire');
   game.preview = null;
   return true;
 }
+
+export function resetGameState() {
+  intent.send('reset');
+  state.queue = null;
+  state.game = null;
+  state.notesMode = false;
+}
+
+on('socket.status', (status) => {
+  if (status !== 'open' && status !== 'connecting') {
+    intent.send('reset');
+    changed('request');
+  }
+});
 
 export function dismissGame() {
   state.game = null;

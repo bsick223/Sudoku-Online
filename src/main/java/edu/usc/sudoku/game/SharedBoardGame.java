@@ -135,7 +135,7 @@ public class SharedBoardGame implements Runnable {
     private final int[] wrongBy = new int[81];
     private final BlockingQueue<Move> inbox = new LinkedBlockingQueue<>(MAX_PENDING_MOVES);
 
-    private volatile boolean running = true;
+    private final WorkerLifecycle lifecycle = new WorkerLifecycle();
     private volatile Snapshot snapshot;
     private int filled;
 
@@ -150,25 +150,26 @@ public class SharedBoardGame implements Runnable {
 
     /** Queues an answer (1-9) from a network thread for player {@code slot} (1 or 2). */
     public boolean submitMove(int slot, int row, int col, int value) {
-        return running && inbox.offer(new Move(slot, row, col, value, false));
+        return lifecycle.acceptsWork() && inbox.offer(new Move(slot, row, col, value, false));
     }
 
     /** Queues an erase of the player's own wrong entry. */
     public boolean submitErase(int slot, int row, int col) {
-        return running && inbox.offer(new Move(slot, row, col, 0, true));
+        return lifecycle.acceptsWork() && inbox.offer(new Move(slot, row, col, 0, true));
     }
 
     /** Stops the board thread after any move it is currently applying. */
     public void stop() {
-        running = false;
+        lifecycle.stop();
         inbox.clear();
         inbox.offer(STOP);
     }
 
     @Override
     public void run() {
+        if (!lifecycle.start()) return;
         try {
-            while (running) {
+            while (lifecycle.acceptsWork()) {
                 Move move = inbox.take();
                 if (move == STOP) {
                     break;
@@ -177,6 +178,8 @@ public class SharedBoardGame implements Runnable {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            stop();
         }
     }
 
@@ -316,6 +319,6 @@ public class SharedBoardGame implements Runnable {
     }
 
     public boolean isRunning() {
-        return running;
+        return lifecycle.acceptsWork();
     }
 }

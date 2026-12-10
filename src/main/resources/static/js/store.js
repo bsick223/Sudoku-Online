@@ -27,12 +27,19 @@ export function currentUser() {
   return store.session?.user || null;
 }
 
+/** Identity is derived from the authoritative session, never maintained as parallel flags. */
+export function sessionState() {
+  if (store.session === null) return 'loading';
+  if (!store.session.authenticated) return 'anonymous';
+  return store.session.guest ? 'guest' : 'registered';
+}
+
 export function isGuest() {
-  return Boolean(store.session?.guest);
+  return sessionState() === 'guest';
 }
 
 export function isSignedIn() {
-  return Boolean(store.session?.authenticated);
+  return ['guest', 'registered'].includes(sessionState());
 }
 
 // ------------------------------------------------------------------ local storage (best effort)

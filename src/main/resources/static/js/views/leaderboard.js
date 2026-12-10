@@ -4,13 +4,15 @@ import { h, mount, toast } from '../dom.js';
 import { avatar } from '../icons.js';
 import { on, isGuest, isSignedIn, cache, currentUser } from '../store.js';
 
+import { createRequestState } from '../state-machine.js';
+
 const PAGE_SIZE = 20;
 
 export function leaderboardView(root, params) {
   let difficulty = ['easy', 'medium', 'hard'].includes(params.get('d')) ? params.get('d') : (cache.lobby().difficulty || 'easy');
   let page = 0;
   let data = null;
-  let loading = false;
+  const request = createRequestState();
 
   const pills = ['easy', 'medium', 'hard'].map((d) => {
     const button = h('button', { class: 'pill', type: 'button', 'aria-pressed': 'false' }, d);
@@ -23,19 +25,27 @@ export function leaderboardView(root, params) {
   const notice = h('div');
 
   async function load(jumpToMe = false) {
-    loading = true;
+    const ticket = request.begin();
+    if (ticket === null) return;
+    list.setAttribute('aria-busy', 'true');
+    pager.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     pills.forEach(({ d, button }) => {
       button.classList.toggle('on', d === difficulty);
       button.setAttribute('aria-pressed', String(d === difficulty));
     });
     try {
       if (jumpToMe && data?.myPage !== null && data?.myPage !== undefined) page = data.myPage;
-      data = await api.get(`/api/leaderboard?difficulty=${difficulty}&page=${page}&size=${PAGE_SIZE}`);
+      const response = await api.get(`/api/leaderboard?difficulty=${difficulty}&page=${page}&size=${PAGE_SIZE}`);
+      if (!request.settle(ticket)) return;
+      data = response;
       render(jumpToMe);
     } catch (error) {
-      toast(error.message, 'error');
+      if (request.settle(ticket, 'fail')) {
+        toast(error.message, 'error');
+        if (data) render(false);
+      }
     } finally {
-      loading = false;
+      if (request.state !== 'loading' && request.state !== 'disposed') list.setAttribute('aria-busy', 'false');
     }
   }
 
@@ -62,8 +72,8 @@ export function leaderboardView(root, params) {
       mount(list, data.entries.map((entry) => row(entry)));
     }
     const pages = Math.max(1, Math.ceil(data.total / data.size));
-    const prev = h('button', { type: 'button', disabled: page === 0 || loading }, '← previous');
-    const next = h('button', { type: 'button', disabled: page >= pages - 1 || loading }, 'next →');
+    const prev = h('button', { type: 'button', disabled: page === 0 || request.state === 'loading' }, '← previous');
+    const next = h('button', { type: 'button', disabled: page >= pages - 1 || request.state === 'loading' }, 'next →');
     prev.addEventListener('click', () => { page -= 1; load(); });
     next.addEventListener('click', () => { page += 1; load(); });
     const from = data.total ? page * data.size + 1 : 0;
@@ -100,8 +110,8 @@ export function leaderboardView(root, params) {
 
   // Ranked results change standings: refresh live without a manual reload.
   const off = on('leaderboard.updated', (changed) => {
-    if (changed === difficulty && !loading) load();
+    if (changed === difficulty && request.state !== 'loading') load();
   });
   const offPlayer = on('session.updated', () => { if (currentUser()) load(); });
-  return () => { off(); offPlayer(); };
+  return () => { request.dispose(); off(); offPlayer(); };
 }

@@ -71,7 +71,7 @@ def enter(page, i, digit):
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="chrome", headless=True)
+    browser = p.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL", "chrome"), headless=True)
     a = browser.new_context(viewport={"width": 1440, "height": 1000}).new_page()
     b = browser.new_context(viewport={"width": 1440, "height": 1000}).new_page()
     watch(a, "A")

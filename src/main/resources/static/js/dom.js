@@ -1,3 +1,5 @@
+import { createMachine, modalTransitions } from './state-machine.js';
+
 // Small DOM helpers. All text is inserted as text nodes, never as HTML, so player-chosen names
 // and messages can never inject markup.
 
@@ -107,14 +109,14 @@ export function openModal(content, { onClose, dismissible = true, label = 'Dialo
   const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': label, tabindex: '-1' }, content);
   const backdrop = h('div', { class: 'modal-backdrop' }, box);
   const previouslyFocused = document.activeElement;
-  let escapePending = false;
+  const lifecycle = createMachine('modal', 'open', modalTransitions);
   let escapeConfirmationTimer;
   const onKey = (event) => {
     if (event.key === 'Escape' && (dismissible || keyboardDismissConfirmation)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (keyboardDismissConfirmation) {
-        if (!event.repeat && escapeConfirmationTimer === undefined) escapePending = true;
+        if (!event.repeat) lifecycle.send('escape');
       } else if (!event.repeat) closeModal();
       return;
     }
@@ -136,24 +138,29 @@ export function openModal(content, { onClose, dismissible = true, label = 'Dialo
     }
   };
   const onKeyUp = (event) => {
-    if (event.key !== 'Escape' || !escapePending) return;
+    if (event.key !== 'Escape' || !lifecycle.send('release')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    escapePending = false;
     // Finish the Escape key event before opening a native dialog, otherwise the
     // browser can apply that same key release to the dialog and cancel it.
     escapeConfirmationTimer = setTimeout(() => {
       escapeConfirmationTimer = undefined;
-      if (window.confirm(keyboardDismissConfirmation)) closeModal();
+      if (confirmDismiss()) closeModal();
     }, 0);
   };
+  function confirmDismiss() {
+    if (!lifecycle.send('confirm')) return false;
+    if (window.confirm(keyboardDismissConfirmation)) return true;
+    lifecycle.send('cancel');
+    return false;
+  }
   if (dismissible) {
     backdrop.addEventListener('click', (event) => { if (event.target === backdrop) closeModal(); });
   }
   if (keyboardDismissConfirmation) {
     box.addEventListener('click', (event) => {
       // Keyboard and assistive-technology activation produces a click with no pointer detail.
-      if (event.detail === 0 && event.target.closest('button, [href]') && !window.confirm(keyboardDismissConfirmation)) {
+      if (event.detail === 0 && event.target.closest('button, [href]') && !confirmDismiss()) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -165,6 +172,7 @@ export function openModal(content, { onClose, dismissible = true, label = 'Dialo
   const focusable = box.querySelector('button, [href], input, select');
   (keyboardDismissConfirmation ? box : focusable || box).focus?.();
   modalCleanup = () => {
+    if (!lifecycle.send('close')) return;
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('keyup', onKeyUp, true);
     clearTimeout(escapeConfirmationTimer);

@@ -77,7 +77,7 @@ def register(page, username, email=None):
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="chrome", headless=True)
+    browser = p.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL", "chrome"), headless=True)
 
     # ------------------------------------------------------------ 1. guest: practice, profile, convert
     g_ctx = browser.new_context(viewport={"width": 1280, "height": 900})

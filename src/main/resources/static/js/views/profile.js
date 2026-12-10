@@ -7,6 +7,8 @@ import { field, alertBox, busy } from '../forms.js';
 import { store, emit, currentUser, isGuest, applyPrefs } from '../store.js';
 import { keyId, displayKey, movementLabel, isSupportedKey, presetMoveKeys } from '../keys.js';
 
+import { createMachine, createRequestState } from '../state-machine.js';
+
 const TABS = [
   ['overview', 'profile overview', '#/profile'],
   ['edit', 'edit profile', '#/profile/edit'],
@@ -38,7 +40,9 @@ export function profileView(root, params, tab = 'overview') {
 
 /** Saves profile changes and refreshes everything that shows them. */
 async function saveProfile(changes) {
+  const identity = currentUser()?.userId;
   const overviewData = await api.put('/api/profile', changes);
+  if (currentUser()?.userId !== identity) return overviewData;
   const session = { ...store.session, user: { ...store.session.user, ...pickSessionUser(overviewData) } };
   emit('session.replace', session);
   return overviewData;
@@ -64,9 +68,10 @@ function errorCard(error) {
 // ------------------------------------------------------------------ overview
 
 function overview(el) {
-  let alive = true;
+  const request = createRequestState();
+  const ticket = request.begin();
   api.get('/api/profile').then((p) => {
-    if (!alive) return;
+    if (!request.settle(ticket)) return;
     const standings = p.standings;
     const best = ['easy', 'medium', 'hard'].reduce((a, b) => (standings[b].rating > standings[a].rating ? b : a), 'easy');
     const level = p.level;
@@ -112,8 +117,8 @@ function overview(el) {
           pref('Keybinds', (store.catalog?.keybindPresets || []).find((x) => x.id === p.preferences.keybindPreset)?.label || p.preferences.keybindPreset),
           pref('Timer', p.preferences.timerEnabled ? 'On' : 'Off'))),
       h('div', { class: 'actions' }, logout)));
-  }).catch((error) => alive && mount(el, errorCard(error)));
-  return () => { alive = false; };
+  }).catch((error) => { if (request.settle(ticket, 'fail')) mount(el, errorCard(error)); });
+  return () => request.dispose();
 }
 
 function tile(label, value, sub) {
@@ -227,6 +232,7 @@ function edit(el) {
 // ------------------------------------------------------------------ history
 
 function history(el) {
+  const request = createRequestState();
   const filter = { result: 'all', period: 'all', mode: 'all', difficulty: 'all', page: 0 };
   const size = 8;
   const standing = h('div');
@@ -242,6 +248,10 @@ function history(el) {
   const statsLine = h('span', { class: 'muted' });
 
   async function load() {
+    const ticket = request.begin();
+    if (ticket === null) return;
+    tableBox.setAttribute('aria-busy', 'true');
+    pager.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     chips.forEach(({ r, button }) => {
       button.classList.toggle('on', r === filter.result);
       button.setAttribute('aria-pressed', String(r === filter.result));
@@ -249,6 +259,7 @@ function history(el) {
     try {
       const q = new URLSearchParams({ ...filter, size: String(size) });
       const data = await api.get(`/api/profile/history?${q}`);
+      if (!request.settle(ticket)) return;
       statsLine.textContent = `${data.stats.games} ${data.stats.games === 1 ? 'game' : 'games'} · ${data.stats.winRate}% win rate`;
       if (!data.rows.length) {
         mount(tableBox, h('p', { class: 'lb-empty' }, filter.result === 'all' && filter.mode === 'all' && filter.period === 'all'
@@ -275,7 +286,12 @@ function history(el) {
       mount(pager, h('span', null, `Showing ${from}–${Math.min(data.total, (filter.page + 1) * size)} of ${data.total} retained games`),
         h('span', { class: 'controls' }, prev, h('b', null, `${filter.page + 1} / ${pages}`), next));
     } catch (error) {
-      toast(error.message, 'error');
+      if (request.settle(ticket, 'fail')) {
+        toast(error.message, 'error');
+        pager.replaceChildren(h('button', { type: 'button', onClick: () => load() }, 'try again'));
+      }
+    } finally {
+      if (request.state !== 'loading' && request.state !== 'disposed') tableBox.setAttribute('aria-busy', 'false');
     }
   }
 
@@ -299,6 +315,7 @@ function history(el) {
     pager,
     h('p', { class: 'footnote', style: { textAlign: 'left' } }, 'Ratings change after each ranked match. Times show how long each game lasted.')));
   load();
+  return () => request.dispose();
 }
 
 function select(options, onChange, label) {
@@ -336,13 +353,20 @@ function appearance(el) {
   const saved = { ...currentUser().preferences };
   let theme = saved.theme;
   let accent = saved.accent;
-  let committed = false;
+  const draft = createMachine('appearance draft', 'clean', {
+    clean: { edit: 'dirty', save: 'clean', discard: 'clean', dispose: 'disposed' },
+    dirty: { edit: 'dirty', save: 'clean', discard: 'clean', dispose: 'disposed' },
+    disposed: {},
+  });
   const alert = alertBox('success');
   const themeBox = h('div', { class: 'theme-cards', role: 'radiogroup', 'aria-label': 'Board theme' });
   const accentBox = h('div', { class: 'accent-chips', role: 'radiogroup', 'aria-label': 'Accent color' });
   const accentHex = (id) => (store.catalog?.accents || []).find((a) => a.id === id)?.description || '#5b61c3';
 
   function draw() {
+    if (draft.state === 'disposed') return;
+    const persisted = currentUser()?.preferences;
+    draft.send(theme === persisted?.theme && accent === persisted?.accent ? 'discard' : 'edit');
     applyPrefs({ theme, accent }); // live preview
     themeBox.replaceChildren(...(store.catalog?.themes || []).map((t) => {
       const on = t.id === theme;
@@ -367,9 +391,11 @@ function appearance(el) {
   cancel.addEventListener('click', () => { theme = currentUser().preferences.theme; accent = currentUser().preferences.accent; alert.hide(); draw(); });
   save.addEventListener('click', async () => {
     try {
-      await busy(save, 'saving…', () => saveProfile({ theme, accent }));
-      committed = true;
-      alert.show(`Saved to your profile · ${catalogLabel('themes', theme)} board theme · ${catalogLabel('accents', accent)} accent`, 'success');
+      const changes = { theme, accent };
+      await busy(save, 'saving…', () => saveProfile(changes));
+      if (draft.state === 'disposed') return;
+      draw(); // edits made while saving remain a draft of their own
+      alert.show(`Saved to your profile · ${catalogLabel('themes', changes.theme)} board theme · ${catalogLabel('accents', changes.accent)} accent`, 'success');
     } catch (error) {
       alert.show(error.message, 'error');
     }
@@ -388,7 +414,10 @@ function appearance(el) {
     h('div', { class: 'actions' }, cancel, save)));
   draw();
   // Leaving without saving restores the saved look.
-  return () => { if (!committed) applyPrefs(currentUser()?.preferences); };
+  return () => {
+    if (draft.state === 'dirty') applyPrefs(currentUser()?.preferences);
+    draft.send('dispose');
+  };
 }
 
 // ------------------------------------------------------------------ gameplay
@@ -398,7 +427,12 @@ function gameplay(el) {
   let preset = prefs.keybindPreset;
   let timer = prefs.timerEnabled;
   let binds = { ...prefs.keybinds };
-  let listening = null;
+  const capture = createMachine('shortcut capture', 'idle', {
+    idle: { record: 'recording', dispose: 'disposed' },
+    recording: { record: 'recording', stop: 'idle', dispose: 'disposed' },
+    disposed: {},
+  });
+  let captureAction = null;
   const alert = alertBox('success');
   const actions = store.catalog?.keybindActions || [];
   const defaults = store.catalog?.keybindDefaults || {};
@@ -442,11 +476,11 @@ function gameplay(el) {
         h('span', { class: 'keycap' }, key),
         h('button', { class: 'edit', type: 'button', disabled: true, 'aria-label': `${title} is set by the preset` }, icon('lock')))),
       ...actions.map((a) => {
-        const isListening = listening === a.id;
+        const isListening = capture.state === 'recording' && captureAction === a.id;
         const keycap = h('span', { class: `keycap ${isListening ? 'listening' : ''} ${problems.has(a.id) ? 'conflict' : ''}` },
           isListening ? 'press a key…' : displayKey(binds[a.id]));
         const editButton = h('button', { class: 'edit', type: 'button', 'aria-label': `Change shortcut for ${a.label}` }, icon('pencil'));
-        editButton.addEventListener('click', () => { listening = isListening ? null : a.id; alert.hide(); draw(); });
+        editButton.addEventListener('click', () => { capture.send(isListening ? 'stop' : 'record'); captureAction = a.id; alert.hide(); draw(); });
         return h('li', { class: 'shortcut' }, h('div', null, h('b', null, a.label), h('span', null, a.description)), keycap, editButton);
       }));
     status.replaceChildren();
@@ -461,30 +495,30 @@ function gameplay(el) {
   }
 
   function onKey(event) {
-    if (!listening) return;
+    if (capture.state !== 'recording') return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.key === 'Escape') { listening = null; draw(); return; }
+    if (event.key === 'Escape') { capture.send('stop'); draw(); return; }
     const id = keyId(event);
     if (!id) return; // waiting for the non-modifier key
     if (!isSupportedKey(id)) {
       toast(`${displayKey(id)} can't be used as a shortcut. Try a letter, F-key, Delete, or a Ctrl combination.`, 'error');
       return;
     }
-    binds = { ...binds, [listening]: id };
-    listening = null;
+    binds = { ...binds, [captureAction]: id };
+    capture.send('stop');
     draw();
   }
   document.addEventListener('keydown', onKey, true);
 
   const reset = h('button', { class: 'link', type: 'button' }, 'reset defaults');
-  reset.addEventListener('click', () => { preset = 'standard'; presetSelect.value = preset; binds = { ...defaults }; listening = null; alert.hide(); draw(); });
+  reset.addEventListener('click', () => { preset = 'standard'; presetSelect.value = preset; binds = { ...defaults }; capture.send('stop'); alert.hide(); draw(); });
 
   const save = h('button', { class: 'btn', type: 'button' }, 'save changes');
   const cancel = h('button', { class: 'btn secondary', type: 'button' }, 'cancel');
   cancel.addEventListener('click', () => {
     const p = currentUser().preferences;
-    preset = p.keybindPreset; presetSelect.value = preset; timer = p.timerEnabled; binds = { ...p.keybinds }; listening = null; alert.hide(); draw();
+    preset = p.keybindPreset; presetSelect.value = preset; timer = p.timerEnabled; binds = { ...p.keybinds }; capture.send('stop'); alert.hide(); draw();
   });
   save.addEventListener('click', async () => {
     try {
@@ -509,7 +543,7 @@ function gameplay(el) {
     alert.el,
     h('div', { class: 'actions' }, cancel, save)));
   draw();
-  return () => document.removeEventListener('keydown', onKey, true);
+  return () => { capture.send('dispose'); document.removeEventListener('keydown', onKey, true); };
 }
 
 // ------------------------------------------------------------------ guests

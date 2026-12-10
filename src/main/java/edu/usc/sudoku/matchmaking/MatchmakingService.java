@@ -69,6 +69,9 @@ public class MatchmakingService {
     private final QueueRepository mirror;
     private final SudokuProperties.Matchmaking settings;
     private final Clock clock;
+    public enum Lifecycle { NEW, RUNNING, STOPPED }
+
+    private volatile Lifecycle lifecycle = Lifecycle.NEW;
     private ScheduledExecutorService matchmaker;
 
     public MatchmakingService(MatchFactory matches, PlayerNotifier notifier, PuzzlePool puzzles, QueueRepository mirror,
@@ -88,18 +91,21 @@ public class MatchmakingService {
 
     /** Starts the matchmaker thread once the server is ready. */
     @EventListener(ApplicationReadyEvent.class)
-    public void start() {
+    public synchronized void start() {
+        if (lifecycle != Lifecycle.NEW) return;
         long tick = Math.max(50, settings.tickInterval().toMillis());
         matchmaker = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "matchmaker");
             thread.setDaemon(true);
             return thread;
         });
+        lifecycle = Lifecycle.RUNNING;
         matchmaker.scheduleWithFixedDelay(this::runMatchmakerSafely, tick, tick, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
-    public void stop() {
+    public synchronized void stop() {
+        lifecycle = Lifecycle.STOPPED;
         if (matchmaker != null) {
             matchmaker.shutdownNow();
         }

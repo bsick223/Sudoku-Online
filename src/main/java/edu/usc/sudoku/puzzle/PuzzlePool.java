@@ -7,7 +7,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
@@ -34,7 +34,9 @@ public class PuzzlePool implements DisposableBean {
     private static final Logger log = LoggerFactory.getLogger(PuzzlePool.class);
 
     private final Map<Difficulty, BlockingQueue<SudokuPuzzle>> ready = new EnumMap<>(Difficulty.class);
-    private final Map<Difficulty, AtomicBoolean> refilling = new EnumMap<>(Difficulty.class);
+    private enum RefillState { IDLE, REFILLING }
+
+    private final Map<Difficulty, AtomicReference<RefillState>> refilling = new EnumMap<>(Difficulty.class);
     private final ExecutorService workers;
     private final SudokuSolver solver = new SudokuSolver();
 
@@ -42,7 +44,7 @@ public class PuzzlePool implements DisposableBean {
         int capacity = Math.max(1, properties.puzzles().poolSize());
         for (Difficulty difficulty : Difficulty.values()) {
             ready.put(difficulty, new ArrayBlockingQueue<>(capacity));
-            refilling.put(difficulty, new AtomicBoolean(false));
+            refilling.put(difficulty, new AtomicReference<>(RefillState.IDLE));
         }
         AtomicInteger threadNumber = new AtomicInteger(1);
         workers = Executors.newFixedThreadPool(Math.max(1, properties.puzzles().generatorThreads()), runnable -> {
@@ -83,8 +85,8 @@ public class PuzzlePool implements DisposableBean {
     }
 
     private void refill(Difficulty difficulty) {
-        AtomicBoolean busy = refilling.get(difficulty);
-        if (!busy.compareAndSet(false, true)) {
+        AtomicReference<RefillState> busy = refilling.get(difficulty);
+        if (!busy.compareAndSet(RefillState.IDLE, RefillState.REFILLING)) {
             return; // a worker is already refilling this difficulty
         }
         try {
@@ -99,11 +101,11 @@ public class PuzzlePool implements DisposableBean {
                 } catch (RuntimeException e) {
                     log.warn("Puzzle generation failed for {}", difficulty.id(), e);
                 } finally {
-                    busy.set(false);
+                    busy.set(RefillState.IDLE);
                 }
             });
         } catch (RejectedExecutionException e) {
-            busy.set(false); // shutting down
+            busy.set(RefillState.IDLE); // shutting down
         }
     }
 
