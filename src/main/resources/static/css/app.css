@@ -361,7 +361,8 @@ select.input { appearance: none; background-image: none; padding-right: 44px; }
 .lb-row .who small { font-size: 13px; color: var(--muted); }
 .lb-row.me { background: var(--lav); border-color: var(--lav); color: var(--ink); }
 .lb-row.me .pos, .lb-row.me .rating { color: var(--ink); }
-.lb-row.pinned { margin-bottom: 14px; }
+.lb-pinned { padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid var(--line-strong); }
+.lb-section-label { margin: 0 0 10px; color: var(--muted); font-size: 14px; font-weight: 650; }
 .lb-row.flash { animation: flash 1.2s ease; }
 @keyframes flash { 0% { box-shadow: 0 0 0 0 var(--accent); } 100% { box-shadow: 0 0 0 10px transparent; } }
 .lb-empty { text-align: center; color: var(--muted); padding: 30px 0; }

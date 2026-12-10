@@ -62,7 +62,9 @@ export function leaderboardView(root, params) {
 
   function render(scrollToMe) {
     if (data.me) {
-      mount(pinned, h('div', { class: 'lb-list' }, row(data.me, 'pinned')));
+      mount(pinned, h('section', { class: 'lb-pinned', 'aria-label': 'Your standing' },
+        h('h2', { class: 'lb-section-label' }, 'Your standing'),
+        h('ol', { class: 'lb-list' }, row(data.me))));
     } else {
       pinned.replaceChildren();
     }
