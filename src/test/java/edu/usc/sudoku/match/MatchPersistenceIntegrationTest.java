@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.DisplayName;
@@ -83,6 +85,38 @@ class MatchPersistenceIntegrationTest extends IntegrationTestSupport {
         JsonNode historyB = read(getJson("/api/profile/history", b)).path("rows").get(0);
         assertThat(historyB.path("result").asString()).isEqualTo("loss");
         assertThat(historyB.path("ratingChange").asInt()).isEqualTo(-16);
+    }
+
+    @Test
+    @DisplayName("A new account and a replacement login never inherit another player's match history")
+    void newAccountHistoryIsIsolated() throws Exception {
+        MockHttpSession a = register("sudoku_a");
+        register("sudoku_b");
+        finish("sudoku_a", "sudoku_b", Difficulty.EASY, 120_000);
+        MockHttpSession fresh = register("sudoku_new");
+
+        JsonNode profile = read(getJson("/api/profile", fresh));
+        assertThat(profile.path("recentGames").size()).isZero();
+        assertThat(profile.path("stats").path("games").asInt()).isZero();
+        for (String filter : List.of("", "?result=wins", "?result=losses", "?mode=ranked",
+                "?period=7d", "?difficulty=easy", "?page=1&size=1")) {
+            JsonNode history = read(getJson("/api/profile/history" + filter, fresh));
+            assertThat(history.path("rows").size()).as(filter).isZero();
+            assertThat(history.path("total").asInt()).as(filter).isZero();
+            assertThat(history.path("stats").path("games").asInt()).as(filter).isZero();
+        }
+
+        // Switching accounts in the same browser replaces the session's owner, too.
+        var switched = postJson("/api/auth/login", body("login", "sudoku_new", "password", PASSWORD), a)
+                .andExpect(status().isOk())
+                .andReturn();
+        MockHttpSession replacement = (MockHttpSession) switched.getRequest().getSession(false);
+        assertThat(read(getJson("/api/profile", replacement)).path("recentGames").size()).isZero();
+        assertThat(read(getJson("/api/profile/history", replacement)).path("rows").size()).isZero();
+
+        // The original player's history remains attached to that account.
+        MockHttpSession original = login("sudoku_a", PASSWORD);
+        assertThat(read(getJson("/api/profile/history", original)).path("total").asInt()).isEqualTo(1);
     }
 
     @Test

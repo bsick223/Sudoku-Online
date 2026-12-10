@@ -88,6 +88,11 @@ function renderHeader() {
 
 /** Applies a new session: theme, local cache, and a fresh game connection for the new identity. */
 function startSession(session, reconnect = true) {
+  // Dispose requests and remove private content before installing another session.
+  if (cleanup) cleanup();
+  cleanup = null;
+  closeModal();
+  mount(view);
   store.session = session;
   const user = session.user;
   if (user) {
@@ -105,6 +110,12 @@ function startSession(session, reconnect = true) {
     disconnect();
   }
   emit('session.updated');
+}
+
+function identityChanged(previous, session) {
+  return previous?.authenticated !== session.authenticated
+    || previous?.guest !== session.guest
+    || previous?.user?.userId !== session.user?.userId;
 }
 
 async function logout() {
@@ -134,10 +145,12 @@ async function refreshSession() {
   try {
     const session = await api.get('/api/session');
     if (store.session !== previous) return;
-    if (!session.authenticated && isSignedIn()) {
-      startSession(session, false);
-      toast('Your session ended. Please log in again.', 'error');
-      location.hash = '#/login';
+    if (identityChanged(previous, session)) {
+      startSession(session);
+      route();
+      if (previous?.authenticated && !session.authenticated) {
+        toast('Your session ended. Please log in again.', 'error');
+      }
       return;
     }
     store.session = session;
@@ -158,6 +171,11 @@ on('session.changed', ({ session, next, welcome }) => {
 });
 
 on('session.replace', (session) => {
+  if (identityChanged(store.session, session)) {
+    startSession(session);
+    route();
+    return;
+  }
   store.session = session;
   const user = session.user;
   if (user) {
@@ -176,6 +194,12 @@ on('navigate', (hash) => {
 });
 on('socket.status', (status) => {
   if (status === 'unauthorized') refreshSession();
+});
+
+// Cookies are shared across tabs. Revalidate when returning after signing in elsewhere.
+window.addEventListener('focus', () => { if (store.session !== null) refreshSession(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && store.session !== null) refreshSession();
 });
 
 // ------------------------------------------------------------------ boot
