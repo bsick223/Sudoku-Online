@@ -399,7 +399,11 @@ export function gameView(root) {
       h('div', { class: 'actions center' }, lobby, again),
       h('div', { class: 'center', style: { marginTop: '10px' } }, look),
       isGuest() ? h('p', { class: 'footnote' }, 'Create an account to keep this progress and play ranked matches.') : null,
-    ], { label: titles[result] || 'Match over' });
+    ], {
+      label: titles[result] || 'Match over',
+      dismissible: false,
+      keyboardDismissConfirmation: 'Leave the game results? Choose OK to continue, or Cancel to keep viewing your results.',
+    });
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -416,7 +420,7 @@ export function gameView(root) {
   });
   const timer = setInterval(tick, 250);
   refresh();
-  board.cells[Math.max(0, selected)]?.focus({ preventScroll: true });
+  if (!isModalOpen()) board.cells[Math.max(0, selected)]?.focus({ preventScroll: true });
 
   return () => {
     document.removeEventListener('keydown', onKeyDown);

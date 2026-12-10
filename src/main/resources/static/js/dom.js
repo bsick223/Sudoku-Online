@@ -101,24 +101,73 @@ export function toast(message, kind = 'info', timeout = 3600) {
 let modalCleanup = null;
 
 /** Shows a modal dialog. Returns a function that closes it. */
-export function openModal(content, { onClose, dismissible = true, label = 'Dialog' } = {}) {
+export function openModal(content, { onClose, dismissible = true, label = 'Dialog', keyboardDismissConfirmation } = {}) {
   closeModal();
   const root = document.getElementById('modal-root');
-  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': label }, content);
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': label, tabindex: '-1' }, content);
   const backdrop = h('div', { class: 'modal-backdrop' }, box);
   const previouslyFocused = document.activeElement;
+  let escapePending = false;
+  let escapeConfirmationTimer;
   const onKey = (event) => {
-    if (event.key === 'Escape' && dismissible) closeModal();
+    if (event.key === 'Escape' && (dismissible || keyboardDismissConfirmation)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (keyboardDismissConfirmation) {
+        if (!event.repeat && escapeConfirmationTimer === undefined) escapePending = true;
+      } else if (!event.repeat) closeModal();
+      return;
+    }
+    if (!keyboardDismissConfirmation) return;
+    // A held key from the last move must never activate a result action.
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    if (event.key === 'Tab') {
+      const controls = [...box.querySelectorAll('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')];
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (!first || !box.contains(document.activeElement) || document.activeElement === box
+          || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+  };
+  const onKeyUp = (event) => {
+    if (event.key !== 'Escape' || !escapePending) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    escapePending = false;
+    // Finish the Escape key event before opening a native dialog, otherwise the
+    // browser can apply that same key release to the dialog and cancel it.
+    escapeConfirmationTimer = setTimeout(() => {
+      escapeConfirmationTimer = undefined;
+      if (window.confirm(keyboardDismissConfirmation)) closeModal();
+    }, 0);
   };
   if (dismissible) {
     backdrop.addEventListener('click', (event) => { if (event.target === backdrop) closeModal(); });
   }
+  if (keyboardDismissConfirmation) {
+    box.addEventListener('click', (event) => {
+      // Keyboard and assistive-technology activation produces a click with no pointer detail.
+      if (event.detail === 0 && event.target.closest('button, [href]') && !window.confirm(keyboardDismissConfirmation)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
   document.addEventListener('keydown', onKey, true);
+  document.addEventListener('keyup', onKeyUp, true);
   root.append(backdrop);
   const focusable = box.querySelector('button, [href], input, select');
-  (focusable || box).focus?.();
+  (keyboardDismissConfirmation ? box : focusable || box).focus?.();
   modalCleanup = () => {
     document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('keyup', onKeyUp, true);
+    clearTimeout(escapeConfirmationTimer);
     backdrop.remove();
     modalCleanup = null;
     previouslyFocused?.focus?.();
