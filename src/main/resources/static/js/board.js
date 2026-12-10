@@ -30,6 +30,17 @@ export function createBoard(onSelect) {
     el.append(cell);
   }
 
+  el.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return;
+    const index = cells.indexOf(document.activeElement);
+    if (index < 0) return;
+    const next = index + (event.shiftKey ? -1 : 1);
+    // Leave the grid at either end so the rest of the page stays keyboard-accessible.
+    if (next < 0 || next >= cells.length) return;
+    event.preventDefault();
+    cells[next].focus({ preventScroll: true });
+  });
+
   function update(game, selected, popIndex = -1) {
     const selectedValue = selected >= 0 ? game.board[selected] : 0;
     const peers = selected >= 0 ? peersOf(Math.floor(selected / 9), selected % 9) : new Set();
